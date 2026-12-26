@@ -28,7 +28,7 @@ export default function App() {
   const layerRef = useRef(null)
   const timerRef = useRef(null)
   // Прокрутка целиком в JS: одно состояние для канваса и для жестов
-  const S = useRef({ y: 0, v: 0, touching: false, lastY: 0, lastT: 0, moved: 0, follow: true, contentH: 0 })
+  const S = useRef({ y: 0, v: 0, touching: false, lastY: 0, lastT: 0, moved: 0, follow: true, contentH: 0, max: 0 })
 
   // Сцена, иконки и цикл отрисовки
   useEffect(() => {
@@ -46,9 +46,9 @@ export default function App() {
       const H = window.innerHeight
       const st = S.current
       // Доводка вниз только когда пользователь внизу и не трогает экран
-      const maxBefore = Math.max(0, st.contentH - H)
+      // follow меняют только жесты и отправка, а не цикл: иначе прокрутка откатывалась бы вниз
       if (st.follow && !st.touching) {
-        st.y += (maxBefore - st.y) * 0.18
+        st.y += (st.max - st.y) * 0.25
       }
       // Инерция после свайпа
       if (!st.touching && Math.abs(st.v) > 0.1) {
@@ -67,8 +67,8 @@ export default function App() {
       })
       st.contentH = contentH
       const max = Math.max(0, contentH - H)
+      st.max = max
       st.y = Math.min(Math.max(st.y, 0), max)
-      st.follow = max - st.y < FOLLOW_EPS
       raf = requestAnimationFrame(loop)
     }
     raf = requestAnimationFrame(loop)
@@ -86,9 +86,9 @@ export default function App() {
     const onWheel = (e) => {
       e.preventDefault()
       const d = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY
-      st.y += d
+      st.y = Math.min(Math.max(st.y + d, 0), st.max)
       st.v = 0
-      st.follow = false
+      st.follow = st.max - st.y < FOLLOW_EPS
     }
     const onTouchStart = (e) => {
       const t = e.touches[0]
@@ -103,10 +103,10 @@ export default function App() {
       const t = e.touches[0]
       const dy = st.lastY - t.clientY
       st.lastY = t.clientY
-      st.y += dy
+      st.y = Math.min(Math.max(st.y + dy, 0), st.max)
       st.v = dy
       st.moved += Math.abs(dy)
-      if (dy > 0) st.follow = false
+      st.follow = st.max - st.y < FOLLOW_EPS
       st.lastT = performance.now()
     }
     const onTouchEnd = () => {
