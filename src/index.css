@@ -39,23 +39,24 @@ body {
 }
 
 .avatar {
-  width: 72px;
-  height: 72px;
-  border-radius: 50%;
-  object-fit: cover;
+  width: 80px;
+  height: auto;
+  display: block;
   position: relative;
   z-index: 1;
-  margin-bottom: -14px;
 }
 
 .nameBadge {
+  position: relative;
+  z-index: 2;
+  margin-top: -12px;
   padding: 6px 16px;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.08);
   border: 1px solid rgba(255, 255, 255, 0.1);
-  font-size: 13px;
+  font-size: 16px;
+  line-height: 1.2;
   color: #d4d4d6;
-  padding-top: 18px;
 }
 
 /* Сообщения */
@@ -78,7 +79,7 @@ body {
   background: #2c2c2e;
   color: #ffffff;
   padding: 10px 16px;
-  border-radius: 999px 999px 999px 0;
+  border-radius: 999px 999px 0 999px;
   white-space: pre-wrap;
   line-height: 1.4;
   font-size: 16px;
@@ -96,7 +97,7 @@ body {
 }
 
 .chunk {
-  animation: fadeIn 0.25s ease both;
+  animation: fadeIn 0.45s ease-out both;
 }
 
 @keyframes fadeIn {
