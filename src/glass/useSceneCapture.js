@@ -1,11 +1,37 @@
 import { useEffect } from 'react'
 import html2canvas from 'html2canvas'
 
+// Высота зон прогрессивного размытия сверху и снизу (CSS px). Должна совпадать с .pblur в CSS.
+export const ZONE_PX = 150
+
+// Слои размытия: от слабого к сильному. Чем ближе к краю, тем сильнее размытие.
+export const BLUR_LAYERS = [0.5, 1, 2, 4, 7, 11]
+
+// Рисует размытые полосы у верхнего и нижнего края, чтобы снимок совпадал
+// с тем, что видно на экране (там CSS-размытие, которое html2canvas не копирует).
+function drawProgressiveBands(ctx, snap, W, H) {
+  if (!('filter' in ctx)) return // Safari без поддержки ctx.filter: снимок остаётся резким
+  const n = BLUR_LAYERS.length
+  for (let i = 0; i < n; i++) {
+    const reach = ZONE_PX * ((n - i) / n)
+    const blur = BLUR_LAYERS[i]
+    for (const [y, h] of [
+      [0, reach],
+      [H - reach, reach],
+    ]) {
+      ctx.save()
+      ctx.beginPath()
+      ctx.rect(0, y, W, h)
+      ctx.clip()
+      ctx.filter = `blur(${blur}px)`
+      ctx.drawImage(snap, 0, 0, W, H)
+      ctx.restore()
+    }
+  }
+}
+
 // Периодически снимает страницу (текст, картинки, фон) в скрытый canvas.
-// Элементы с атрибутом data-glass-skip (сама строка ввода и бейдж) в снимок
-// не попадают: это их собственный фон, а не то, что за ними.
-// Снимок обновляется не каждый кадр, а с интервалом intervalMs, поэтому
-// преломление отстаёт от прокрутки на доли секунды.
+// Элементы с атрибутом data-glass-skip (строка ввода, бейдж, сам canvas) в снимок не попадают.
 export function useSceneCapture(targetRef, sceneCanvasRef, intervalMs = 150) {
   useEffect(() => {
     let alive = true
@@ -25,9 +51,13 @@ export function useSceneCapture(targetRef, sceneCanvasRef, intervalMs = 150) {
           ignoreElements: (el) => el.hasAttribute && el.hasAttribute('data-glass-skip'),
         })
         if (!alive) return
-        out.width = snap.width
-        out.height = snap.height
-        out.getContext('2d').drawImage(snap, 0, 0)
+        const W = snap.width
+        const H = snap.height
+        out.width = W
+        out.height = H
+        const ctx = out.getContext('2d')
+        ctx.drawImage(snap, 0, 0)
+        drawProgressiveBands(ctx, snap, W, H)
       } catch {
         // Снимок не удался: оставляем предыдущий кадр
       } finally {

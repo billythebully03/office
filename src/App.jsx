@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowUp, ThumbsUp, Copy, SquareArrowUp } from 'lucide-react'
 import { LiquidGlass } from './glass/LiquidGlass.jsx'
-import { useSceneCapture } from './glass/useSceneCapture.js'
+import { useSceneCapture, BLUR_LAYERS } from './glass/useSceneCapture.js'
 
 // Моковый ответ. Позже сюда подключим модель.
 const MOCK_REPLY =
@@ -17,6 +17,33 @@ function splitIntoChunks(text) {
     chunks.push(words.slice(i, i + CHUNK_WORDS).join(''))
   }
   return chunks
+}
+
+// Прогрессивное размытие: слои с возрастающим blur, каждый виден только у своего края.
+function ProgressiveBlur({ side }) {
+  const dir = side === 'top' ? 'to bottom' : 'to top'
+  const n = BLUR_LAYERS.length
+  return (
+    <div className={`pblur ${side}`} aria-hidden="true">
+      {BLUR_LAYERS.map((px, i) => {
+        const reach = ((n - i) / n) * 100
+        const mask = `linear-gradient(${dir}, #000 0%, #000 ${Math.max(reach - 10, 0)}%, transparent ${reach}%)`
+        const filter = `blur(${px}px)`
+        return (
+          <div
+            key={px}
+            className="pblurLayer"
+            style={{
+              backdropFilter: filter,
+              WebkitBackdropFilter: filter,
+              maskImage: mask,
+              WebkitMaskImage: mask,
+            }}
+          />
+        )
+      })}
+    </div>
+  )
 }
 
 export default function App() {
@@ -123,16 +150,6 @@ export default function App() {
     <div className="app" ref={appRef}>
       <canvas ref={sceneRef} data-glass-skip style={{ display: 'none' }} />
 
-      <header className="header">
-        <div className="identity">
-          <img src="/bill.png" alt="Билл" className="avatar" />
-          <div className="nameBadge" data-glass-skip>
-            <LiquidGlass isPill radius={999} sceneCanvasRef={sceneRef} />
-            <span className="nameText">Билл</span>
-          </div>
-        </div>
-      </header>
-
       <main
         className="messages"
         ref={scrollRef}
@@ -176,6 +193,18 @@ export default function App() {
         )}
       </main>
 
+      <ProgressiveBlur side="top" />
+      <header className="header">
+        <div className="identity">
+          <img src="/bill.png" alt="Билл" className="avatar" />
+          <div className="nameBadge" data-glass-skip>
+            <LiquidGlass isPill radius={999} sceneCanvasRef={sceneRef} />
+            <span className="nameText">Билл</span>
+          </div>
+        </div>
+      </header>
+
+      <ProgressiveBlur side="bottom" />
       <footer className="composer">
         <div className="bar" data-glass-skip>
           <LiquidGlass isPill radius={26} sceneCanvasRef={sceneRef} />
