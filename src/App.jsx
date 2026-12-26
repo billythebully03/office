@@ -8,8 +8,8 @@ const MOCK_REPLY =
   'Это демо-ответ. Модели пока нет, но текст появляется так же, как появится настоящий ответ: кусками, плавно и быстро.'
 const TICK_MS = 45 // интервал между кусками
 const WORDS_PER_TICK = 2
-const FRICTION = 0.94 // затухание инерции за кадр
-const FOLLOW_EPS = 24 // px от низа, при которых считаем, что пользователь «внизу»
+const FRICTION = 0.94 // затухание инерции за кадр после свайпа
+const EASE = 0.2 // насколько за кадр лента догоняет цель (колесо даёт шаги по 100 px, это сглаживает их)
 
 const dpr = () => Math.min(window.devicePixelRatio || 1, 2)
 
@@ -27,8 +27,18 @@ export default function App() {
   const sceneInst = useRef(null)
   const layerRef = useRef(null)
   const timerRef = useRef(null)
-  // Прокрутка целиком в JS: одно состояние для канваса и для жестов
-  const S = useRef({ y: 0, v: 0, touching: false, lastY: 0, lastT: 0, moved: 0, follow: true, contentH: 0, max: 0 })
+  // Прокрутка: y — то, что видно; target — куда лента стремится; v — инерция после свайпа.
+  // Доводки вниз во время печати нет: лента остаётся там, где её оставил пользователь.
+  const S = useRef({
+    y: 0,
+    target: 0,
+    v: 0,
+    touching: false,
+    lastY: 0,
+    moved: 0,
+    max: 0,
+    scrollToEnd: false,
+  })
 
   // Сцена, иконки и цикл отрисовки
   useEffect(() => {
@@ -42,17 +52,13 @@ export default function App() {
 
     let raf
     const loop = () => {
+      const st = S.current
       const W = window.innerWidth
       const H = window.innerHeight
-      const st = S.current
-      // Доводка вниз только когда пользователь внизу и не трогает экран
-      // follow меняют только жесты и отправка, а не цикл: иначе прокрутка откатывалась бы вниз
-      if (st.follow && !st.touching) {
-        st.y += (st.max - st.y) * 0.25
-      }
-      // Инерция после свайпа
-      if (!st.touching && Math.abs(st.v) > 0.1) {
-        st.y += st.v
+
+      // Инерция свайпа двигает цель
+      if (!st.touching && Math.abs(st.v) > 0.05) {
+        st.target += st.v
         st.v *= FRICTION
       } else if (!st.touching) {
         st.v = 0
@@ -65,10 +71,24 @@ export default function App() {
         width: W,
         height: H,
       })
-      st.contentH = contentH
       const max = Math.max(0, contentH - H)
       st.max = max
-      st.y = Math.min(Math.max(st.y, 0), max)
+
+      // Однократный переход к новому сообщению при отправке
+      if (st.scrollToEnd) {
+        st.target = max
+        st.scrollToEnd = false
+      }
+
+      st.target = Math.min(Math.max(st.target, 0), max)
+      if (st.touching) {
+        st.y = Math.min(Math.max(st.y, 0), max)
+        st.target = st.y
+      } else {
+        st.y += (st.target - st.y) * EASE
+        if (Math.abs(st.target - st.y) < 0.3) st.y = st.target
+      }
+
       raf = requestAnimationFrame(loop)
     }
     raf = requestAnimationFrame(loop)
@@ -86,16 +106,15 @@ export default function App() {
     const onWheel = (e) => {
       e.preventDefault()
       const d = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY
-      st.y = Math.min(Math.max(st.y + d, 0), st.max)
       st.v = 0
-      st.follow = st.max - st.y < FOLLOW_EPS
+      st.target = Math.min(Math.max(st.target + d, 0), st.max)
     }
     const onTouchStart = (e) => {
       const t = e.touches[0]
       st.touching = true
       st.v = 0
+      st.target = st.y
       st.lastY = t.clientY
-      st.lastT = performance.now()
       st.moved = 0
     }
     const onTouchMove = (e) => {
@@ -104,10 +123,9 @@ export default function App() {
       const dy = st.lastY - t.clientY
       st.lastY = t.clientY
       st.y = Math.min(Math.max(st.y + dy, 0), st.max)
+      st.target = st.y
       st.v = dy
       st.moved += Math.abs(dy)
-      st.follow = st.max - st.y < FOLLOW_EPS
-      st.lastT = performance.now()
     }
     const onTouchEnd = () => {
       st.touching = false
@@ -137,7 +155,7 @@ export default function App() {
       { id: crypto.randomUUID(), role: 'user', text },
       agent,
     ]
-    S.current.follow = true
+    S.current.scrollToEnd = true
     setInput('')
     setBusy(true)
 

@@ -3,7 +3,9 @@
 // Прокрутку тоже делает приложение (scrollY), поэтому canvas и контент всегда синхронны.
 
 export const ZONE_PX = 150 // высота зон размытия сверху и снизу (CSS px)
-export const BLUR_LAYERS = [0.5, 1, 2, 4, 7, 11] // от слабого к сильному у краёв
+// Размытие делается уменьшением и увеличением изображения: работает везде, в том числе в Safari.
+// Чем меньше масштаб, тем сильнее размытие. Слои идут от слабого (у середины) к сильному (у края).
+export const BLUR_SCALE = [0.6, 0.45, 0.32, 0.22, 0.14, 0.08]
 
 const BG = '#1c1c1e'
 const FONT = '16px system-ui, -apple-system, "SF Pro Text", sans-serif'
@@ -102,6 +104,19 @@ export class ChatScene {
     this.contentH = 0
     this.icons = {} // {like, copy, share}: Image из public/*.png (могут не загрузиться)
     this.tintCache = new Map()
+    this.scratch = []
+  }
+
+  // Промежуточный canvas для уменьшенной копии (переиспользуется между кадрами)
+  scratchFor(i, w, h) {
+    let c = this.scratch[i]
+    if (!c || c.width !== w || c.height !== h) {
+      c = document.createElement('canvas')
+      c.width = w
+      c.height = h
+      this.scratch[i] = c
+    }
+    return c
   }
 
   // PNG-иконка перекрашивается в нужный цвет (source-in), кэш по имени и цвету
@@ -199,33 +214,37 @@ export class ChatScene {
 
     this.contentH = y + PAD_BOTTOM
 
-    // Композиция на видимый canvas + размытие у краёв (полосы с возрастающим blur)
+    // Композиция на видимый canvas + размытие у краёв (полосы разного масштаба)
     sctx.setTransform(1, 0, 0, 1, 0, 0)
     sctx.globalAlpha = 1
     sctx.drawImage(content, 0, 0)
-    if ('filter' in sctx) {
-      const W = scene.width
-      const H = scene.height
-      const zone = ZONE_PX * sy
-      const n = BLUR_LAYERS.length
-      for (let i = 0; i < n; i++) {
-        const reach = zone * ((n - i) / n)
-        const blur = BLUR_LAYERS[i] * sy
-        const m = Math.ceil(blur * 3)
-        for (const [by, bh] of [
-          [0, reach],
-          [H - reach, reach],
-        ]) {
-          const s0 = Math.max(0, Math.floor(by - m))
-          const s1 = Math.min(H, Math.ceil(by + bh + m))
-          sctx.save()
-          sctx.beginPath()
-          sctx.rect(0, by, W, bh)
-          sctx.clip()
-          sctx.filter = `blur(${blur}px)`
-          sctx.drawImage(content, 0, s0, W, s1 - s0, 0, s0, W, s1 - s0)
-          sctx.restore()
-        }
+    const W = scene.width
+    const H = scene.height
+    const zone = ZONE_PX * sy
+    const n = BLUR_SCALE.length
+    for (let i = 0; i < n; i++) {
+      const f = BLUR_SCALE[i]
+      const sw = Math.max(1, Math.round(W * f))
+      const sh = Math.max(1, Math.round(H * f))
+      const small = this.scratchFor(i, sw, sh)
+      const kx = small.getContext('2d')
+      kx.imageSmoothingEnabled = true
+      kx.imageSmoothingQuality = 'high'
+      kx.drawImage(content, 0, 0, sw, sh)
+
+      const reach = zone * ((n - i) / n)
+      for (const [by, bh] of [
+        [0, reach],
+        [H - reach, reach],
+      ]) {
+        sctx.save()
+        sctx.beginPath()
+        sctx.rect(0, by, W, bh)
+        sctx.clip()
+        sctx.imageSmoothingEnabled = true
+        sctx.imageSmoothingQuality = 'high'
+        sctx.drawImage(small, 0, 0, sw, sh, 0, 0, W, H)
+        sctx.restore()
       }
     }
 
