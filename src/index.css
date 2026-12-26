@@ -33,21 +33,13 @@ body {
   z-index: 0;
 }
 
-/* Прокрутка: нативный скролл, содержимое нарисовано на сцене */
-.scroller {
+/* Слой жестов: прокрутка своя (в JS), поэтому полосы прокрутки нет вовсе */
+.layer {
   position: absolute;
   inset: 0;
   z-index: 1;
-  overflow-y: auto;
-  scrollbar-width: none;
-}
-
-.scroller::-webkit-scrollbar {
-  display: none;
-}
-
-.spacer {
-  width: 1px;
+  touch-action: none;
+  overscroll-behavior: none;
 }
 
 /* Шапка: без фона, пропускает касания к прокрутке */

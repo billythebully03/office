@@ -1,5 +1,6 @@
 // Отрисовка чата на canvas каждый кадр. Этот canvas — «сцена» для стекла:
 // шейдер берёт из него фон и преломляет текст и пузыри в реальном времени.
+// Прокрутку тоже делает приложение (scrollY), поэтому canvas и контент всегда синхронны.
 
 export const ZONE_PX = 150 // высота зон размытия сверху и снизу (CSS px)
 export const BLUR_LAYERS = [0.5, 1, 2, 4, 7, 11] // от слабого к сильному у краёв
@@ -13,10 +14,12 @@ const PAD_TOP = 150
 const PAD_BOTTOM = 150
 const MAX_W = 680
 const FADE_MS = 450
-const ACTION = 32
+const ACTION = 32 // зона нажатия
+const ICON = 16 // размер иконки (чуть мельче прежнего 18)
 const ACTION_GAP = 4
 
-// Иконки Lucide (ThumbsUp, Copy, SquareArrowUp), данные из lucide-react, viewBox 24
+// Запасные векторные иконки Lucide (ThumbsUp, Copy, SquareArrowUp), viewBox 24.
+// Используются, пока в public/ нет соответствующих PNG.
 const ICONS = {
   like: [
     { path: 'M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88' },
@@ -39,9 +42,11 @@ function getPath(d) {
   return path2dCache.get(d)
 }
 
-function drawIcon(ctx, name, cx, cy, color, filled) {
+function drawVectorIcon(ctx, name, cx, cy, color, filled) {
   ctx.save()
-  ctx.translate(cx - 12, cy - 12)
+  const k = ICON / 24
+  ctx.translate(cx - ICON / 2, cy - ICON / 2)
+  ctx.scale(k, k)
   ctx.strokeStyle = color
   ctx.fillStyle = color
   ctx.lineWidth = 1.8
@@ -95,6 +100,34 @@ export class ChatScene {
     this.cctx = this.content.getContext('2d')
     this.hitboxes = []
     this.contentH = 0
+    this.icons = {} // {like, copy, share}: Image из public/*.png (могут не загрузиться)
+    this.tintCache = new Map()
+  }
+
+  // PNG-иконка перекрашивается в нужный цвет (source-in), кэш по имени и цвету
+  tinted(kind, img, color) {
+    const key = `${kind}|${color}`
+    if (!this.tintCache.has(key)) {
+      const c = document.createElement('canvas')
+      c.width = img.naturalWidth
+      c.height = img.naturalHeight
+      const x = c.getContext('2d')
+      x.drawImage(img, 0, 0)
+      x.globalCompositeOperation = 'source-in'
+      x.fillStyle = color
+      x.fillRect(0, 0, c.width, c.height)
+      this.tintCache.set(key, c)
+    }
+    return this.tintCache.get(key)
+  }
+
+  drawIcon(ctx, kind, cx, cy, color, filled) {
+    const img = this.icons[kind]
+    if (img && img.naturalWidth > 0) {
+      ctx.drawImage(this.tinted(kind, img, color), cx - ICON / 2, cy - ICON / 2, ICON, ICON)
+    } else {
+      drawVectorIcon(ctx, kind, cx, cy, color, filled)
+    }
   }
 
   // messages: [{id, role:'user', text}] | [{id, role:'agent', words:[{w,t}], liked}]
@@ -156,7 +189,7 @@ export class ChatScene {
             const bx = x0 + idx * (ACTION + ACTION_GAP)
             const liked = kind === 'like' && m.liked
             this.hitboxes.push({ id: m.id, kind, x: bx, y, w: ACTION, h: ACTION })
-            drawIcon(cctx, kind, bx + ACTION / 2, y + ACTION / 2, liked ? '#ffffff' : '#8e8e93', liked)
+            this.drawIcon(cctx, kind, bx + ACTION / 2, y + ACTION / 2, liked ? '#ffffff' : '#8e8e93', liked)
           })
           y += ACTION
         }

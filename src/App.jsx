@@ -8,55 +8,122 @@ const MOCK_REPLY =
   'Это демо-ответ. Модели пока нет, но текст появляется так же, как появится настоящий ответ: кусками, плавно и быстро.'
 const TICK_MS = 45 // интервал между кусками
 const WORDS_PER_TICK = 2
+const FRICTION = 0.94 // затухание инерции за кадр
+const FOLLOW_EPS = 24 // px от низа, при которых считаем, что пользователь «внизу»
 
 const dpr = () => Math.min(window.devicePixelRatio || 1, 2)
 
 export default function App() {
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState(false)
+  const [sendPng, setSendPng] = useState(true) // send.png из public/, иначе стрелка Lucide
   const [sceneSize] = useState(() => ({
     w: Math.round(window.innerWidth * dpr()),
     h: Math.round(window.innerHeight * dpr()),
   }))
 
-  // Данные чата живут в ref: рисование идёт каждый кадр, React не перерисовывает на каждое слово
   const messagesRef = useRef([])
   const sceneRef = useRef(null)
   const sceneInst = useRef(null)
-  const scrollerRef = useRef(null)
-  const spacerRef = useRef(null)
-  const stickRef = useRef(true) // следовать ли за новым текстом внизу
+  const layerRef = useRef(null)
   const timerRef = useRef(null)
+  // Прокрутка целиком в JS: одно состояние для канваса и для жестов
+  const S = useRef({ y: 0, v: 0, touching: false, lastY: 0, lastT: 0, moved: 0, follow: true, contentH: 0 })
 
-  // Цикл отрисовки: сцена на canvas + плавная прокрутка вниз
+  // Сцена, иконки и цикл отрисовки
   useEffect(() => {
     const scene = new ChatScene(sceneRef.current)
     sceneInst.current = scene
-    let raf
+    const icons = { like: new Image(), copy: new Image(), share: new Image() }
+    icons.like.src = '/like.png'
+    icons.copy.src = '/copy.png'
+    icons.share.src = '/share.png'
+    scene.icons = icons
 
+    let raf
     const loop = () => {
-      const scroller = scrollerRef.current
-      if (scroller && stickRef.current) {
-        const target = scroller.scrollHeight - scroller.clientHeight
-        const diff = target - scroller.scrollTop
-        if (diff > 0.5) scroller.scrollTop += diff * 0.12
-        else if (diff > 0) scroller.scrollTop = target
+      const W = window.innerWidth
+      const H = window.innerHeight
+      const st = S.current
+      // Доводка вниз только когда пользователь внизу и не трогает экран
+      const maxBefore = Math.max(0, st.contentH - H)
+      if (st.follow && !st.touching) {
+        st.y += (maxBefore - st.y) * 0.18
       }
-      const h = scene.paint({
+      // Инерция после свайпа
+      if (!st.touching && Math.abs(st.v) > 0.1) {
+        st.y += st.v
+        st.v *= FRICTION
+      } else if (!st.touching) {
+        st.v = 0
+      }
+
+      const contentH = scene.paint({
         now: performance.now(),
-        scrollTop: scroller ? scroller.scrollTop : 0,
+        scrollTop: st.y,
         messages: messagesRef.current,
-        width: window.innerWidth,
-        height: window.innerHeight,
+        width: W,
+        height: H,
       })
-      if (spacerRef.current) spacerRef.current.style.height = `${h}px`
+      st.contentH = contentH
+      const max = Math.max(0, contentH - H)
+      st.y = Math.min(Math.max(st.y, 0), max)
+      st.follow = max - st.y < FOLLOW_EPS
       raf = requestAnimationFrame(loop)
     }
     raf = requestAnimationFrame(loop)
-
     return () => {
       cancelAnimationFrame(raf)
       clearInterval(timerRef.current)
+    }
+  }, [])
+
+  // Жесты: колесо и касания обрабатываем сами, без нативного скролла
+  useEffect(() => {
+    const el = layerRef.current
+    const st = S.current
+
+    const onWheel = (e) => {
+      e.preventDefault()
+      const d = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY
+      st.y += d
+      st.v = 0
+      st.follow = false
+    }
+    const onTouchStart = (e) => {
+      const t = e.touches[0]
+      st.touching = true
+      st.v = 0
+      st.lastY = t.clientY
+      st.lastT = performance.now()
+      st.moved = 0
+    }
+    const onTouchMove = (e) => {
+      e.preventDefault()
+      const t = e.touches[0]
+      const dy = st.lastY - t.clientY
+      st.lastY = t.clientY
+      st.y += dy
+      st.v = dy
+      st.moved += Math.abs(dy)
+      if (dy > 0) st.follow = false
+      st.lastT = performance.now()
+    }
+    const onTouchEnd = () => {
+      st.touching = false
+    }
+
+    el.addEventListener('wheel', onWheel, { passive: false })
+    el.addEventListener('touchstart', onTouchStart, { passive: true })
+    el.addEventListener('touchmove', onTouchMove, { passive: false })
+    el.addEventListener('touchend', onTouchEnd)
+    el.addEventListener('touchcancel', onTouchEnd)
+    return () => {
+      el.removeEventListener('wheel', onWheel)
+      el.removeEventListener('touchstart', onTouchStart)
+      el.removeEventListener('touchmove', onTouchMove)
+      el.removeEventListener('touchend', onTouchEnd)
+      el.removeEventListener('touchcancel', onTouchEnd)
     }
   }, [])
 
@@ -70,7 +137,7 @@ export default function App() {
       { id: crypto.randomUUID(), role: 'user', text },
       agent,
     ]
-    stickRef.current = true
+    S.current.follow = true
     setInput('')
     setBusy(true)
 
@@ -89,13 +156,12 @@ export default function App() {
     }, TICK_MS)
   }
 
-  // Клики по иконкам под ответом определяем по координатам на сцене
-  function onScrollerClick(e) {
-    const scroller = scrollerRef.current
+  // Клик по иконке: если палец сдвинулся заметно, это прокрутка, а не клик
+  function onLayerClick(e) {
     const scene = sceneInst.current
-    if (!scroller || !scene) return
+    if (!scene || S.current.moved > 8) return
     const x = e.clientX
-    const y = e.clientY + scroller.scrollTop
+    const y = e.clientY + S.current.y
     const hit = scene.hitboxes.find(
       (h) => x >= h.x && x <= h.x + h.w && y >= h.y && y <= h.y + h.h,
     )
@@ -109,13 +175,6 @@ export default function App() {
       if (navigator.share) navigator.share({ text }).catch(() => {})
       else navigator.clipboard?.writeText(text)
     }
-  }
-
-  // Если пользователь сам прокрутил вверх, перестаём догонять текст
-  function onScroll() {
-    const el = scrollerRef.current
-    if (!el) return
-    stickRef.current = el.scrollHeight - el.clientHeight - el.scrollTop < 24
   }
 
   function onKeyDown(e) {
@@ -134,17 +193,8 @@ export default function App() {
         height={sceneSize.h}
       />
 
-      {/* Прозрачный слой прокрутки: даёт нативный скролл и клики по иконкам */}
-      <div
-        className="scroller"
-        ref={scrollerRef}
-        onScroll={onScroll}
-        onWheel={() => (stickRef.current = false)}
-        onTouchStart={() => (stickRef.current = false)}
-        onClick={onScrollerClick}
-      >
-        <div className="spacer" ref={spacerRef} />
-      </div>
+      {/* Слой жестов и кликов: без нативной прокрутки, поэтому без рывков */}
+      <div className="layer" ref={layerRef} onClick={onLayerClick} />
 
       <header className="header">
         <div className="identity">
@@ -173,7 +223,18 @@ export default function App() {
             disabled={!input.trim() || busy}
             aria-label="Отправить"
           >
-            <ArrowUp size={20} strokeWidth={2.6} />
+            {sendPng ? (
+              <img
+                src="/send.png"
+                alt=""
+                width={18}
+                height={18}
+                className="sendImg"
+                onError={() => setSendPng(false)}
+              />
+            ) : (
+              <ArrowUp size={18} strokeWidth={2.6} />
+            )}
           </button>
         </div>
       </footer>
