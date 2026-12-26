@@ -1,11 +1,8 @@
-// Отрисовка чата на canvas каждый кадр. Этот canvas — «сцена» для стекла:
-// шейдер берёт из него фон и преломляет текст и пузыри в реальном времени.
-// Прокрутку тоже делает приложение (scrollY), поэтому canvas и контент всегда синхронны.
+// Отрисовка чата на canvas. Стекло берёт из него фон и преломляет текст и пузыри.
+// Прокрутку делает приложение (scrollY), поэтому canvas и контент всегда синхронны.
+import { ProgressiveBlur } from './progressiveBlur.js'
 
-export const ZONE_PX = 150 // высота зон размытия сверху и снизу (CSS px)
-// Размытие делается уменьшением и увеличением изображения: работает везде, в том числе в Safari.
-// Чем меньше масштаб, тем сильнее размытие. Слои идут от слабого (у середины) к сильному (у края).
-export const BLUR_SCALE = [0.6, 0.45, 0.32, 0.22, 0.14, 0.08]
+export { ZONE_PX } from './progressiveBlur.js'
 
 const BG = '#1c1c1e'
 const FONT = '16px system-ui, -apple-system, "SF Pro Text", sans-serif'
@@ -104,19 +101,32 @@ export class ChatScene {
     this.contentH = 0
     this.icons = {} // {like, copy, share}: Image из public/*.png (могут не загрузиться)
     this.tintCache = new Map()
-    this.scratch = []
+    this.blur = new ProgressiveBlur(this.content)
+    this.dirty = true
+    this.wasAnimating = false
+    this.lastScroll = null
+    this.lastMessages = null
+    this.lastSignature = null
+    this.scene.sceneVersion = 0
   }
 
-  // Промежуточный canvas для уменьшенной копии (переиспользуется между кадрами)
-  scratchFor(i, w, h) {
-    let c = this.scratch[i]
-    if (!c || c.width !== w || c.height !== h) {
-      c = document.createElement('canvas')
-      c.width = w
-      c.height = h
-      this.scratch[i] = c
+  invalidate() {
+    this.dirty = true
+  }
+
+  resize(width, height, dpr) {
+    const w = Math.max(1, Math.round(width * dpr))
+    const h = Math.max(1, Math.round(height * dpr))
+    if (this.scene.width !== w || this.scene.height !== h) {
+      this.scene.width = this.content.width = w
+      this.scene.height = this.content.height = h
+      this.dirty = true
     }
-    return c
+    this.blur.resize(w, h)
+  }
+
+  dispose() {
+    this.blur.dispose()
   }
 
   // PNG-иконка перекрашивается в нужный цвет (source-in), кэш по имени и цвету
@@ -146,15 +156,30 @@ export class ChatScene {
   }
 
   // messages: [{id, role:'user', text}] | [{id, role:'agent', words:[{w,t}], liked}]
-  paint({ now, scrollTop, messages, width, height }) {
+  paint({ now, scrollTop, messages, width, height, dpr = 1 }) {
+    this.resize(width, height, dpr)
     const { content, cctx, scene, sctx } = this
-    const sx = content.width / width
-    const sy = content.height / height
+    const signature = messages.map((m) => m.role === 'user' ? m.text : `${m.words.length}:${m.liked ? 1 : 0}`).join('|')
+    const animating = messages.some((m) => {
+      const last = m.role === 'agent' && m.words[m.words.length - 1]
+      return last && now - last.t < FADE_MS
+    })
+    if (!this.dirty && width === this.lastWidth && height === this.lastHeight && dpr === this.lastDpr && scrollTop === this.lastScroll && messages === this.lastMessages && signature === this.lastSignature && !animating && !this.wasAnimating) {
+      return this.contentH
+    }
+    this.lastWidth = width
+    this.lastHeight = height
+    this.lastDpr = dpr
+    this.dirty = false
+    this.lastScroll = scrollTop
+    this.lastMessages = messages
+    this.lastSignature = signature
+    this.wasAnimating = animating
 
     cctx.setTransform(1, 0, 0, 1, 0, 0)
     cctx.fillStyle = BG
     cctx.fillRect(0, 0, content.width, content.height)
-    cctx.setTransform(sx, 0, 0, sy, 0, -scrollTop * sy)
+    cctx.setTransform(dpr, 0, 0, dpr, 0, -scrollTop * dpr)
     cctx.font = FONT
     cctx.textBaseline = 'middle'
     cctx.textAlign = 'left'
@@ -214,39 +239,12 @@ export class ChatScene {
 
     this.contentH = y + PAD_BOTTOM
 
-    // Композиция на видимый canvas + размытие у краёв (полосы разного масштаба)
+    // В центре остаётся исходная чёткость; к краям Gaussian blur нарастает непрерывно.
     sctx.setTransform(1, 0, 0, 1, 0, 0)
     sctx.globalAlpha = 1
     sctx.drawImage(content, 0, 0)
-    const W = scene.width
-    const H = scene.height
-    const zone = ZONE_PX * sy
-    const n = BLUR_SCALE.length
-    for (let i = 0; i < n; i++) {
-      const f = BLUR_SCALE[i]
-      const sw = Math.max(1, Math.round(W * f))
-      const sh = Math.max(1, Math.round(H * f))
-      const small = this.scratchFor(i, sw, sh)
-      const kx = small.getContext('2d')
-      kx.imageSmoothingEnabled = true
-      kx.imageSmoothingQuality = 'high'
-      kx.drawImage(content, 0, 0, sw, sh)
-
-      const reach = zone * ((n - i) / n)
-      for (const [by, bh] of [
-        [0, reach],
-        [H - reach, reach],
-      ]) {
-        sctx.save()
-        sctx.beginPath()
-        sctx.rect(0, by, W, bh)
-        sctx.clip()
-        sctx.imageSmoothingEnabled = true
-        sctx.imageSmoothingQuality = 'high'
-        sctx.drawImage(small, 0, 0, sw, sh, 0, 0, W, H)
-        sctx.restore()
-      }
-    }
+    this.blur.apply(sctx, dpr)
+    scene.sceneVersion++
 
     return this.contentH
   }

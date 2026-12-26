@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ArrowUp } from 'lucide-react'
 import { LiquidGlass } from './glass/LiquidGlass.jsx'
 import { ChatScene } from './scene/chatScene.js'
+import { getViewport, pixelRatio } from './scene/viewport.js'
 
 // Моковый ответ. Позже сюда подключим модель.
 const MOCK_REPLY =
@@ -11,16 +12,12 @@ const WORDS_PER_TICK = 2
 const FRICTION = 0.94 // затухание инерции за кадр после свайпа
 const EASE = 0.2 // насколько за кадр лента догоняет цель (колесо даёт шаги по 100 px, это сглаживает их)
 
-const dpr = () => Math.min(window.devicePixelRatio || 1, 2)
-
 export default function App() {
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState(false)
   const [sendPng, setSendPng] = useState(true) // send.png из public/, иначе стрелка Lucide
-  const [sceneSize] = useState(() => ({
-    w: Math.round(window.innerWidth * dpr()),
-    h: Math.round(window.innerHeight * dpr()),
-  }))
+  const appRef = useRef(null)
+  const viewportRef = useRef(null)
 
   const messagesRef = useRef([])
   const sceneRef = useRef(null)
@@ -40,21 +37,48 @@ export default function App() {
     scrollToEnd: false,
   })
 
+  // На iOS клавиатура меняет visualViewport, но не всегда innerHeight/100dvh.
+  useLayoutEffect(() => {
+    const app = appRef.current
+    const update = () => {
+      const viewport = getViewport(window)
+      app.style.setProperty('--app-width', `${viewport.width}px`)
+      app.style.setProperty('--app-height', `${viewport.height}px`)
+      app.style.setProperty('--app-top', `${viewport.top}px`)
+      app.style.setProperty('--app-left', `${viewport.left}px`)
+      viewportRef.current = { ...viewport, dpr: pixelRatio(window) }
+    }
+    update()
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update)
+    observer?.observe(app)
+    window.addEventListener('resize', update)
+    window.addEventListener('orientationchange', update)
+    window.visualViewport?.addEventListener('resize', update)
+    window.visualViewport?.addEventListener('scroll', update)
+    return () => {
+      observer?.disconnect()
+      window.removeEventListener('resize', update)
+      window.removeEventListener('orientationchange', update)
+      window.visualViewport?.removeEventListener('resize', update)
+      window.visualViewport?.removeEventListener('scroll', update)
+    }
+  }, [])
+
   // Сцена, иконки и цикл отрисовки
   useEffect(() => {
     const scene = new ChatScene(sceneRef.current)
     sceneInst.current = scene
     const icons = { like: new Image(), copy: new Image(), share: new Image() }
-    icons.like.src = '/like.png'
-    icons.copy.src = '/copy.png'
-    icons.share.src = '/share.png'
+    for (const [kind, img] of Object.entries(icons)) {
+      img.onload = () => scene.invalidate()
+      img.src = `/${kind}.png`
+    }
     scene.icons = icons
 
     let raf
     const loop = () => {
       const st = S.current
-      const W = window.innerWidth
-      const H = window.innerHeight
+      const { width: W, height: H, dpr } = viewportRef.current
 
       // Инерция свайпа двигает цель
       if (!st.touching && Math.abs(st.v) > 0.05) {
@@ -70,6 +94,7 @@ export default function App() {
         messages: messagesRef.current,
         width: W,
         height: H,
+        dpr,
       })
       const max = Math.max(0, contentH - H)
       st.max = max
@@ -95,6 +120,7 @@ export default function App() {
     return () => {
       cancelAnimationFrame(raf)
       clearInterval(timerRef.current)
+      scene.dispose()
     }
   }, [])
 
@@ -203,13 +229,8 @@ export default function App() {
   }
 
   return (
-    <div className="app">
-      <canvas
-        ref={sceneRef}
-        className="scene"
-        width={sceneSize.w}
-        height={sceneSize.h}
-      />
+    <div className="app" ref={appRef}>
+      <canvas ref={sceneRef} className="scene" />
 
       {/* Слой жестов и кликов: без нативной прокрутки, поэтому без рывков */}
       <div className="layer" ref={layerRef} onClick={onLayerClick} />

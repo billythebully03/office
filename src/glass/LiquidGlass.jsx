@@ -50,7 +50,7 @@ float surfaceHeight(float t) {
 }
 
 vec3 sampleBackground(vec2 px) {
-  vec3 defaultBg = vec3(0.949, 0.949, 0.969);
+  vec3 defaultBg = vec3(0.1098, 0.1098, 0.1176);
 
   if (uHasSceneTex < 0.5) {
     return defaultBg;
@@ -194,25 +194,38 @@ export function LiquidGlass({
     let totalW = baseW + margin * 2
     let totalH = baseH + margin * 2
 
-    const renderer = new THREE.WebGLRenderer({
-      canvas,
-      alpha: true,
-      antialias: false,
-      powerPreference: 'high-performance',
-    })
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
+    let renderer
+    try {
+      renderer = new THREE.WebGLRenderer({
+        canvas,
+        alpha: true,
+        antialias: false,
+        powerPreference: 'high-performance',
+      })
+    } catch {
+      container.classList.add('glass-fallback')
+      return () => container.classList.remove('glass-fallback')
+    }
+    let pixelRatio = Math.min(window.devicePixelRatio || 1, 2)
+    renderer.setPixelRatio(pixelRatio)
     renderer.setSize(totalW, totalH)
 
     const scene = new THREE.Scene()
     const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1)
 
     let sceneTexture = null
-    if (sceneCanvas) {
-      sceneTexture = new THREE.CanvasTexture(sceneCanvas)
-      sceneTexture.generateMipmaps = false
-      sceneTexture.minFilter = THREE.LinearFilter
-      sceneTexture.magFilter = THREE.LinearFilter
+    let textureWidth = 0
+    let textureHeight = 0
+    const createSceneTexture = () => {
+      const texture = new THREE.CanvasTexture(sceneCanvas)
+      texture.generateMipmaps = false
+      texture.minFilter = THREE.LinearFilter
+      texture.magFilter = THREE.LinearFilter
+      textureWidth = sceneCanvas.width
+      textureHeight = sceneCanvas.height
+      return texture
     }
+    if (sceneCanvas) sceneTexture = createSceneTexture()
 
     const uniforms = {
       uResolution: { value: new THREE.Vector2(totalW, totalH) },
@@ -244,10 +257,17 @@ export function LiquidGlass({
       uniforms,
     })
 
-    scene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material))
+    const geometry = new THREE.PlaneGeometry(2, 2)
+    scene.add(new THREE.Mesh(geometry, material))
 
     let frameId
+    let sceneVersion = -1
     const render = () => {
+      const nextPixelRatio = Math.min(window.devicePixelRatio || 1, 2)
+      if (nextPixelRatio !== pixelRatio) {
+        pixelRatio = nextPixelRatio
+        renderer.setPixelRatio(pixelRatio)
+      }
       const curW = container.clientWidth
       const curH = container.clientHeight
       if (curW > 0 && curH > 0 && (curW !== baseW || curH !== baseH)) {
@@ -262,13 +282,28 @@ export function LiquidGlass({
       }
 
       const rect = container.getBoundingClientRect()
-      uniforms.uGlobalOffset.value.set(rect.left - margin, rect.top - margin)
+      const sceneRect = sceneCanvas?.getBoundingClientRect()
+      uniforms.uGlobalOffset.value.set(
+        rect.left - margin - (sceneRect?.left || 0),
+        rect.top - margin - (sceneRect?.top || 0),
+      )
       uniforms.uScreenResolution.value.set(
-        window.innerWidth || 1,
-        window.innerHeight || 1,
+        sceneRect?.width || window.innerWidth || 1,
+        sceneRect?.height || window.innerHeight || 1,
       )
 
-      if (sceneTexture) sceneTexture.needsUpdate = true
+      // Размер canvas меняется вместе с клавиатурой; хранилище WebGL нужно перевыделить.
+      if (sceneTexture && (sceneCanvas.width !== textureWidth || sceneCanvas.height !== textureHeight)) {
+        sceneTexture.dispose()
+        sceneTexture = createSceneTexture()
+        uniforms.uSceneTex.value = sceneTexture
+        sceneVersion = -1
+      }
+      const version = sceneCanvas?.sceneVersion
+      if (sceneTexture && (version === undefined || version !== sceneVersion)) {
+        sceneTexture.needsUpdate = true
+        sceneVersion = version
+      }
 
       renderer.render(scene, camera)
       frameId = requestAnimationFrame(render)
@@ -280,6 +315,7 @@ export function LiquidGlass({
       sceneTexture?.dispose()
       renderer.dispose()
       material.dispose()
+      geometry.dispose()
     }
   }, [radius, activeBezel, activeThickness, isPill, blur, sceneCanvasRef, glow, shadow, contour])
 
