@@ -9,11 +9,11 @@ export const BLUR_LAYERS = [0.5, 1, 2, 4, 7, 11]
 
 // Рисует размытые полосы у верхнего и нижнего края, чтобы снимок совпадал
 // с тем, что видно на экране (там CSS-размытие, которое html2canvas не копирует).
-function drawProgressiveBands(ctx, snap, W, H) {
+function drawProgressiveBands(ctx, snap, W, H, k) {
   if (!('filter' in ctx)) return // Safari без поддержки ctx.filter: снимок остаётся резким
   const n = BLUR_LAYERS.length
   for (let i = 0; i < n; i++) {
-    const reach = ZONE_PX * ((n - i) / n)
+    const reach = ZONE_PX * k * ((n - i) / n)
     const blur = BLUR_LAYERS[i]
     for (const [y, h] of [
       [0, reach],
@@ -51,13 +51,13 @@ export function useSceneCapture(targetRef, sceneCanvasRef, intervalMs = 150) {
           ignoreElements: (el) => el.hasAttribute && el.hasAttribute('data-glass-skip'),
         })
         if (!alive) return
-        const W = snap.width
-        const H = snap.height
-        out.width = W
-        out.height = H
+        // Размер канваса не меняем: текстура WebGL создана с ним один раз.
+        // Снимок масштабируем в канвас; шейдер работает в относительных координатах.
+        const W = out.width
+        const H = out.height
         const ctx = out.getContext('2d')
-        ctx.drawImage(snap, 0, 0)
-        drawProgressiveBands(ctx, snap, W, H)
+        ctx.drawImage(snap, 0, 0, W, H)
+        drawProgressiveBands(ctx, snap, W, H, H / window.innerHeight)
       } catch {
         // Снимок не удался: оставляем предыдущий кадр
       } finally {

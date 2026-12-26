@@ -48,6 +48,7 @@ function ProgressiveBlur({ side }) {
 
 export default function App() {
   const [messages, setMessages] = useState([])
+  const [sceneSize] = useState(() => ({ w: window.innerWidth, h: window.innerHeight }))
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState(false)
   const appRef = useRef(null)
@@ -148,7 +149,7 @@ export default function App() {
 
   return (
     <div className="app" ref={appRef}>
-      <canvas ref={sceneRef} data-glass-skip style={{ display: 'none' }} />
+      <canvas ref={sceneRef} data-glass-skip width={sceneSize.w} height={sceneSize.h} style={{ display: 'none' }} />
 
       <main
         className="messages"

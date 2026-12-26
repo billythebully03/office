@@ -48,7 +48,7 @@ float surfaceHeight(float t) {
 }
 
 vec3 sampleBackground(vec2 px) {
-  vec3 defaultBg = vec3(0.110, 0.110, 0.118);
+  vec3 defaultBg = vec3(0.949, 0.949, 0.969);
 
   if (uHasSceneTex < 0.5) {
     return defaultBg;
@@ -141,9 +141,8 @@ void main() {
   float innerRim = smoothstep(0.35, 1.2, distFromEdge) * (1.0 - smoothstep(1.2, 2.1, distFromEdge));
   color += vec3(innerRim * 0.055 * uSpecular);
 
-  // Блики нейтральные: в референсе радуга почти не видна на светлом фоне,
-  // на тёмном она выглядит как цветной контур, поэтому здесь она белая.
-  vec3 rainbow = vec3(1.0);
+  float angle = atan(grad.y, grad.x) * 1.4;
+  vec3 rainbow = 0.5 + 0.5 * cos(angle + vec3(0.0, 2.05, 4.1));
   float rainbowStrength = (specHighlight * 0.65 + innerRim * 0.45) * uSpecular;
   color += rainbow * rainbowStrength;
 
