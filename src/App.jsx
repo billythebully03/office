@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { IoArrowUp, IoThumbsUp, IoThumbsUpOutline, IoCopyOutline, IoShareOutline } from 'react-icons/io5'
+import { ArrowUp, ThumbsUp, Copy, SquareArrowUp } from 'lucide-react'
+import { LiquidGlass } from './glass/LiquidGlass.jsx'
+import { useSceneCapture } from './glass/useSceneCapture.js'
 
 // Моковый ответ. Позже сюда подключим модель.
 const MOCK_REPLY =
@@ -21,10 +23,15 @@ export default function App() {
   const [messages, setMessages] = useState([])
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState(false)
+  const appRef = useRef(null)
+  const sceneRef = useRef(null)
   const scrollRef = useRef(null)
   const timerRef = useRef(null)
   const rafRef = useRef(null)
   const stickRef = useRef(true) // следовать ли за новым текстом внизу
+
+  // Снимок страницы для преломления стекла
+  useSceneCapture(appRef, sceneRef)
 
   useEffect(() => () => {
     clearInterval(timerRef.current)
@@ -113,11 +120,16 @@ export default function App() {
   }
 
   return (
-    <div className="app">
+    <div className="app" ref={appRef}>
+      <canvas ref={sceneRef} data-glass-skip style={{ display: 'none' }} />
+
       <header className="header">
         <div className="identity">
           <img src="/bill.png" alt="Билл" className="avatar" />
-          <div className="nameBadge">Билл</div>
+          <div className="nameBadge" data-glass-skip>
+            <LiquidGlass isPill radius={999} sceneCanvasRef={sceneRef} />
+            <span className="nameText">Билл</span>
+          </div>
         </div>
       </header>
 
@@ -149,13 +161,13 @@ export default function App() {
                     onClick={() => toggleLike(msg.id)}
                     aria-label="Нравится"
                   >
-                    {msg.liked ? <IoThumbsUp size={17} /> : <IoThumbsUpOutline size={17} />}
+                    <ThumbsUp size={18} strokeWidth={1.8} fill={msg.liked ? 'currentColor' : 'none'} />
                   </button>
                   <button className="actionBtn" onClick={() => copy(msg)} aria-label="Копировать">
-                    <IoCopyOutline size={17} />
+                    <Copy size={18} strokeWidth={1.8} />
                   </button>
                   <button className="actionBtn" onClick={() => share(msg)} aria-label="Поделиться">
-                    <IoShareOutline size={17} />
+                    <SquareArrowUp size={18} strokeWidth={1.8} />
                   </button>
                 </div>
               )}
@@ -165,7 +177,8 @@ export default function App() {
       </main>
 
       <footer className="composer">
-        <div className="bar">
+        <div className="bar" data-glass-skip>
+          <LiquidGlass isPill radius={26} sceneCanvasRef={sceneRef} />
           <input
             type="text"
             value={input}
@@ -180,7 +193,7 @@ export default function App() {
             disabled={!input.trim() || busy}
             aria-label="Отправить"
           >
-            <IoArrowUp size={20} />
+            <ArrowUp size={20} strokeWidth={2.6} />
           </button>
         </div>
       </footer>

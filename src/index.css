@@ -43,20 +43,23 @@ body {
   height: auto;
   display: block;
   position: relative;
-  z-index: 1;
+  z-index: 2; /* Билл наезжает на ячейку */
 }
 
 .nameBadge {
   position: relative;
-  z-index: 2;
+  z-index: 1;
   margin-top: -6px;
   padding: 6px 16px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.1);
   font-size: 16px;
   line-height: 1.2;
-  color: #d4d4d6;
+  color: #e5e5ea;
+}
+
+.nameText {
+  position: relative;
+  z-index: 1;
 }
 
 /* Сообщения */
@@ -146,23 +149,24 @@ body {
 }
 
 .bar {
+  position: relative;
   max-width: 680px;
   margin: 0 auto;
   display: flex;
   align-items: center;
   gap: 8px;
   height: 52px;
-  padding: 6px 6px 6px 20px;
+  /* 6px с обеих сторон: текст слева и кнопка справа стоят на одинаковом расстоянии от грани */
+  padding: 6px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  backdrop-filter: blur(20px) saturate(160%);
-  -webkit-backdrop-filter: blur(20px) saturate(160%);
 }
 
 .bar input {
+  position: relative;
+  z-index: 1;
   flex: 1;
   min-width: 0;
+  padding: 0;
   background: transparent;
   border: 0;
   outline: none;
@@ -172,7 +176,7 @@ body {
 }
 
 .bar input::placeholder {
-  color: #8e8e93;
+  color: #a1a1a6;
 }
 
 .sendBtn {
@@ -186,6 +190,8 @@ body {
   display: grid;
   place-items: center;
   cursor: pointer;
+  position: relative;
+  z-index: 1;
   transition: opacity 0.15s;
 }
 
