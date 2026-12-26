@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { IoArrowUp, IoThumbsUp, IoThumbsUpOutline, IoCopyOutline, IoShareOutline } from 'react-icons/io5'
 
 // Моковый ответ. Позже сюда подключим модель.
 const MOCK_REPLY =
@@ -16,42 +17,45 @@ function splitIntoChunks(text) {
   return chunks
 }
 
-const Icon = {
-  Up: () => (
-    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M12 19V5M5 12l7-7 7 7" />
-    </svg>
-  ),
-  Like: () => (
-    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M7 10v11H3V10h4zM7 10l4-7a2 2 0 0 1 2 2v3h6.2a2 2 0 0 1 2 2.3l-1.4 7.2A2 2 0 0 1 17.8 19H7" />
-    </svg>
-  ),
-  Copy: () => (
-    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-      <rect x="9" y="9" width="12" height="12" rx="2.5" />
-      <path d="M5 15V5a2 2 0 0 1 2-2h10" />
-    </svg>
-  ),
-  Share: () => (
-    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M12 3v12M8 7l4-4 4 4M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7" />
-    </svg>
-  ),
-}
-
 export default function App() {
   const [messages, setMessages] = useState([])
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState(false)
-  const endRef = useRef(null)
+  const scrollRef = useRef(null)
   const timerRef = useRef(null)
+  const rafRef = useRef(null)
+  const stickRef = useRef(true) // следовать ли за новым текстом внизу
 
-  useEffect(() => () => clearInterval(timerRef.current), [])
+  useEffect(() => () => {
+    clearInterval(timerRef.current)
+    cancelAnimationFrame(rafRef.current)
+  }, [])
 
+  // Плавная прокрутка вниз, пока печатается ответ
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+    const el = scrollRef.current
+    if (!el || !stickRef.current) return
+    cancelAnimationFrame(rafRef.current)
+    const step = () => {
+      const target = el.scrollHeight - el.clientHeight
+      const diff = target - el.scrollTop
+      if (Math.abs(diff) < 0.5) {
+        el.scrollTop = target
+        return
+      }
+      el.scrollTop += diff * 0.12
+      rafRef.current = requestAnimationFrame(step)
+    }
+    rafRef.current = requestAnimationFrame(step)
   }, [messages])
+
+  // Если пользователь сам прокрутил вверх, перестаём догонять текст
+  function onUserScroll() {
+    const el = scrollRef.current
+    if (!el) return
+    const atBottom = el.scrollHeight - el.clientHeight - el.scrollTop < 24
+    stickRef.current = atBottom
+  }
 
   function send() {
     const text = input.trim()
@@ -61,6 +65,7 @@ export default function App() {
     const chunks = splitIntoChunks(MOCK_REPLY)
     let i = 0
 
+    stickRef.current = true
     setMessages((m) => [
       ...m,
       { id: crypto.randomUUID(), role: 'user', text },
@@ -116,7 +121,13 @@ export default function App() {
         </div>
       </header>
 
-      <main className="messages">
+      <main
+        className="messages"
+        ref={scrollRef}
+        onScroll={onUserScroll}
+        onWheel={() => (stickRef.current = false)}
+        onTouchStart={() => (stickRef.current = false)}
+      >
         {messages.map((msg) =>
           msg.role === 'user' ? (
             <div key={msg.id} className="userMsg">
@@ -138,20 +149,19 @@ export default function App() {
                     onClick={() => toggleLike(msg.id)}
                     aria-label="Нравится"
                   >
-                    <Icon.Like />
+                    {msg.liked ? <IoThumbsUp size={17} /> : <IoThumbsUpOutline size={17} />}
                   </button>
                   <button className="actionBtn" onClick={() => copy(msg)} aria-label="Копировать">
-                    <Icon.Copy />
+                    <IoCopyOutline size={17} />
                   </button>
                   <button className="actionBtn" onClick={() => share(msg)} aria-label="Поделиться">
-                    <Icon.Share />
+                    <IoShareOutline size={17} />
                   </button>
                 </div>
               )}
             </div>
           ),
         )}
-        <div ref={endRef} />
       </main>
 
       <footer className="composer">
@@ -170,7 +180,7 @@ export default function App() {
             disabled={!input.trim() || busy}
             aria-label="Отправить"
           >
-            <Icon.Up />
+            <IoArrowUp size={20} />
           </button>
         </div>
       </footer>
