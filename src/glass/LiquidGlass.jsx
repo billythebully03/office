@@ -31,6 +31,8 @@ uniform float uRimGlow;
 uniform float uTint;
 uniform float uShadow;
 uniform float uIsPill;
+uniform float uShadowK;
+uniform float uContour;
 
 uniform sampler2D uSceneTex;
 uniform vec2 uScreenResolution;
@@ -94,7 +96,7 @@ void main() {
 
   if (sd > 0.0) {
     float shadowFalloff = exp(-sd * sd / 220.0);
-    float shadowStrength = uIsPill > 0.5 ? 0.038 : uShadow * 0.1;
+    float shadowStrength = (uIsPill > 0.5 ? 0.038 : uShadow * 0.1) * uShadowK;
     gl_FragColor = vec4(0.0, 0.0, 0.0, shadowStrength * shadowFalloff);
     return;
   }
@@ -146,7 +148,7 @@ void main() {
   float rainbowStrength = (specHighlight * 0.65 + innerRim * 0.45) * uSpecular;
   color += rainbow * rainbowStrength;
 
-  float edgeLine = 1.0 - smoothstep(0.0, 1.45, distFromEdge);
+  float edgeLine = 1.0 - smoothstep(0.0, uContour, distFromEdge);
   if (uIsPill > 0.5) {
     vec3 pillContour = vec3(0.24, 0.24, 0.27);
     color = mix(color, pillContour, edgeLine * 0.55);
@@ -169,6 +171,9 @@ export function LiquidGlass({
   isPill = true,
   blur = 0.0,
   sceneCanvasRef,
+  glow = 1, // 0 — без бликов и свечения
+  shadow = 1, // 0 — без тени
+  contour = 1.45, // ширина контура в px
 }) {
   const containerRef = useRef(null)
   const canvasRef = useRef(null)
@@ -218,10 +223,12 @@ export function LiquidGlass({
       uBezel: { value: activeBezel },
       uIOR: { value: isPill ? 2.35 : 2.7 },
       uBlur: { value: blur },
-      uSpecular: { value: 0.52 },
+      uSpecular: { value: 0.52 * glow },
       uRimGlow: { value: 0.03 },
       uTint: { value: 0.07 },
       uShadow: { value: 0.035 },
+      uShadowK: { value: shadow },
+      uContour: { value: contour },
       uIsPill: { value: isPill ? 1.0 : 0.0 },
       uSceneTex: { value: sceneTexture || new THREE.Texture() },
       uScreenResolution: { value: new THREE.Vector2(window.innerWidth, window.innerHeight) },
@@ -274,7 +281,7 @@ export function LiquidGlass({
       renderer.dispose()
       material.dispose()
     }
-  }, [radius, activeBezel, activeThickness, isPill, blur, sceneCanvasRef])
+  }, [radius, activeBezel, activeThickness, isPill, blur, sceneCanvasRef, glow, shadow, contour])
 
   const margin = 26
 

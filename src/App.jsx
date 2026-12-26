@@ -1,143 +1,121 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowUp, ThumbsUp, Copy, SquareArrowUp } from 'lucide-react'
+import { ArrowUp } from 'lucide-react'
 import { LiquidGlass } from './glass/LiquidGlass.jsx'
-import { useSceneCapture, BLUR_LAYERS } from './glass/useSceneCapture.js'
+import { ChatScene } from './scene/chatScene.js'
 
 // Моковый ответ. Позже сюда подключим модель.
 const MOCK_REPLY =
   'Это демо-ответ. Модели пока нет, но текст появляется так же, как появится настоящий ответ: кусками, плавно и быстро.'
-
-const CHUNK_WORDS = 2 // сколько слов за один тик
 const TICK_MS = 45 // интервал между кусками
+const WORDS_PER_TICK = 2
 
-function splitIntoChunks(text) {
-  const words = text.match(/\S+\s*/g) || []
-  const chunks = []
-  for (let i = 0; i < words.length; i += CHUNK_WORDS) {
-    chunks.push(words.slice(i, i + CHUNK_WORDS).join(''))
-  }
-  return chunks
-}
-
-// Прогрессивное размытие: слои с возрастающим blur, каждый виден только у своего края.
-function ProgressiveBlur({ side }) {
-  const dir = side === 'top' ? 'to bottom' : 'to top'
-  const n = BLUR_LAYERS.length
-  return (
-    <div className={`pblur ${side}`} aria-hidden="true">
-      {BLUR_LAYERS.map((px, i) => {
-        const reach = ((n - i) / n) * 100
-        const mask = `linear-gradient(${dir}, #000 0%, #000 ${Math.max(reach - 10, 0)}%, transparent ${reach}%)`
-        const filter = `blur(${px}px)`
-        return (
-          <div
-            key={px}
-            className="pblurLayer"
-            style={{
-              backdropFilter: filter,
-              WebkitBackdropFilter: filter,
-              maskImage: mask,
-              WebkitMaskImage: mask,
-            }}
-          />
-        )
-      })}
-    </div>
-  )
-}
+const dpr = () => Math.min(window.devicePixelRatio || 1, 2)
 
 export default function App() {
-  const [messages, setMessages] = useState([])
-  const [sceneSize] = useState(() => ({ w: window.innerWidth, h: window.innerHeight }))
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState(false)
-  const appRef = useRef(null)
+  const [sceneSize] = useState(() => ({
+    w: Math.round(window.innerWidth * dpr()),
+    h: Math.round(window.innerHeight * dpr()),
+  }))
+
+  // Данные чата живут в ref: рисование идёт каждый кадр, React не перерисовывает на каждое слово
+  const messagesRef = useRef([])
   const sceneRef = useRef(null)
-  const scrollRef = useRef(null)
-  const timerRef = useRef(null)
-  const rafRef = useRef(null)
+  const sceneInst = useRef(null)
+  const scrollerRef = useRef(null)
+  const spacerRef = useRef(null)
   const stickRef = useRef(true) // следовать ли за новым текстом внизу
+  const timerRef = useRef(null)
 
-  // Снимок страницы для преломления стекла
-  useSceneCapture(appRef, sceneRef)
-
-  useEffect(() => () => {
-    clearInterval(timerRef.current)
-    cancelAnimationFrame(rafRef.current)
-  }, [])
-
-  // Плавная прокрутка вниз, пока печатается ответ
+  // Цикл отрисовки: сцена на canvas + плавная прокрутка вниз
   useEffect(() => {
-    const el = scrollRef.current
-    if (!el || !stickRef.current) return
-    cancelAnimationFrame(rafRef.current)
-    const step = () => {
-      const target = el.scrollHeight - el.clientHeight
-      const diff = target - el.scrollTop
-      if (Math.abs(diff) < 0.5) {
-        el.scrollTop = target
-        return
-      }
-      el.scrollTop += diff * 0.12
-      rafRef.current = requestAnimationFrame(step)
-    }
-    rafRef.current = requestAnimationFrame(step)
-  }, [messages])
+    const scene = new ChatScene(sceneRef.current)
+    sceneInst.current = scene
+    let raf
 
-  // Если пользователь сам прокрутил вверх, перестаём догонять текст
-  function onUserScroll() {
-    const el = scrollRef.current
-    if (!el) return
-    const atBottom = el.scrollHeight - el.clientHeight - el.scrollTop < 24
-    stickRef.current = atBottom
-  }
+    const loop = () => {
+      const scroller = scrollerRef.current
+      if (scroller && stickRef.current) {
+        const target = scroller.scrollHeight - scroller.clientHeight
+        const diff = target - scroller.scrollTop
+        if (diff > 0.5) scroller.scrollTop += diff * 0.12
+        else if (diff > 0) scroller.scrollTop = target
+      }
+      const h = scene.paint({
+        now: performance.now(),
+        scrollTop: scroller ? scroller.scrollTop : 0,
+        messages: messagesRef.current,
+        width: window.innerWidth,
+        height: window.innerHeight,
+      })
+      if (spacerRef.current) spacerRef.current.style.height = `${h}px`
+      raf = requestAnimationFrame(loop)
+    }
+    raf = requestAnimationFrame(loop)
+
+    return () => {
+      cancelAnimationFrame(raf)
+      clearInterval(timerRef.current)
+    }
+  }, [])
 
   function send() {
     const text = input.trim()
     if (!text || busy) return
 
-    const agentId = crypto.randomUUID()
-    const chunks = splitIntoChunks(MOCK_REPLY)
-    let i = 0
-
-    stickRef.current = true
-    setMessages((m) => [
-      ...m,
+    const agent = { id: crypto.randomUUID(), role: 'agent', words: [], liked: false }
+    messagesRef.current = [
+      ...messagesRef.current,
       { id: crypto.randomUUID(), role: 'user', text },
-      { id: agentId, role: 'agent', chunks: [], liked: false },
-    ])
+      agent,
+    ]
+    stickRef.current = true
     setInput('')
     setBusy(true)
 
+    const words = MOCK_REPLY.match(/\S+/g) || []
+    let i = 0
     clearInterval(timerRef.current)
     timerRef.current = setInterval(() => {
-      const chunk = chunks[i]
-      i += 1
-      setMessages((m) =>
-        m.map((x) => (x.id === agentId ? { ...x, chunks: [...x.chunks, chunk] } : x)),
-      )
-      if (i >= chunks.length) {
+      const t = performance.now()
+      for (let k = 0; k < WORDS_PER_TICK && i < words.length; k++, i++) {
+        agent.words.push({ w: words[i], t })
+      }
+      if (i >= words.length) {
         clearInterval(timerRef.current)
         setBusy(false)
       }
     }, TICK_MS)
   }
 
-  function toggleLike(id) {
-    setMessages((m) => m.map((x) => (x.id === id ? { ...x, liked: !x.liked } : x)))
-  }
-
-  function copy(msg) {
-    navigator.clipboard?.writeText(msg.chunks.join(''))
-  }
-
-  function share(msg) {
-    const text = msg.chunks.join('')
-    if (navigator.share) {
-      navigator.share({ text }).catch(() => {})
-    } else {
-      copy(msg)
+  // Клики по иконкам под ответом определяем по координатам на сцене
+  function onScrollerClick(e) {
+    const scroller = scrollerRef.current
+    const scene = sceneInst.current
+    if (!scroller || !scene) return
+    const x = e.clientX
+    const y = e.clientY + scroller.scrollTop
+    const hit = scene.hitboxes.find(
+      (h) => x >= h.x && x <= h.x + h.w && y >= h.y && y <= h.y + h.h,
+    )
+    if (!hit) return
+    const msg = messagesRef.current.find((m) => m.id === hit.id)
+    if (!msg) return
+    const text = msg.words.map((w) => w.w).join(' ')
+    if (hit.kind === 'like') msg.liked = !msg.liked
+    if (hit.kind === 'copy') navigator.clipboard?.writeText(text)
+    if (hit.kind === 'share') {
+      if (navigator.share) navigator.share({ text }).catch(() => {})
+      else navigator.clipboard?.writeText(text)
     }
+  }
+
+  // Если пользователь сам прокрутил вверх, перестаём догонять текст
+  function onScroll() {
+    const el = scrollerRef.current
+    if (!el) return
+    stickRef.current = el.scrollHeight - el.clientHeight - el.scrollTop < 24
   }
 
   function onKeyDown(e) {
@@ -148,67 +126,39 @@ export default function App() {
   }
 
   return (
-    <div className="app" ref={appRef}>
-      <canvas ref={sceneRef} data-glass-skip width={sceneSize.w} height={sceneSize.h} style={{ display: 'none' }} />
+    <div className="app">
+      <canvas
+        ref={sceneRef}
+        className="scene"
+        width={sceneSize.w}
+        height={sceneSize.h}
+      />
 
-      <main
-        className="messages"
-        ref={scrollRef}
-        onScroll={onUserScroll}
+      {/* Прозрачный слой прокрутки: даёт нативный скролл и клики по иконкам */}
+      <div
+        className="scroller"
+        ref={scrollerRef}
+        onScroll={onScroll}
         onWheel={() => (stickRef.current = false)}
         onTouchStart={() => (stickRef.current = false)}
+        onClick={onScrollerClick}
       >
-        {messages.map((msg) =>
-          msg.role === 'user' ? (
-            <div key={msg.id} className="userMsg">
-              {msg.text}
-            </div>
-          ) : (
-            <div key={msg.id} className="agentMsg">
-              <div className="agentText">
-                {msg.chunks.map((c, idx) => (
-                  <span key={idx} className="chunk">
-                    {c}
-                  </span>
-                ))}
-              </div>
-              {msg.chunks.length > 0 && (
-                <div className="actions">
-                  <button
-                    className={`actionBtn ${msg.liked ? 'active' : ''}`}
-                    onClick={() => toggleLike(msg.id)}
-                    aria-label="Нравится"
-                  >
-                    <ThumbsUp size={18} strokeWidth={1.8} fill={msg.liked ? 'currentColor' : 'none'} />
-                  </button>
-                  <button className="actionBtn" onClick={() => copy(msg)} aria-label="Копировать">
-                    <Copy size={18} strokeWidth={1.8} />
-                  </button>
-                  <button className="actionBtn" onClick={() => share(msg)} aria-label="Поделиться">
-                    <SquareArrowUp size={18} strokeWidth={1.8} />
-                  </button>
-                </div>
-              )}
-            </div>
-          ),
-        )}
-      </main>
+        <div className="spacer" ref={spacerRef} />
+      </div>
 
-      <ProgressiveBlur side="top" />
       <header className="header">
         <div className="identity">
           <img src="/bill.png" alt="Билл" className="avatar" />
-          <div className="nameBadge" data-glass-skip>
-            <LiquidGlass isPill radius={999} sceneCanvasRef={sceneRef} />
+          <div className="nameBadge">
+            <LiquidGlass isPill radius={999} sceneCanvasRef={sceneRef} glow={0} shadow={0} contour={0.8} />
             <span className="nameText">Билл</span>
           </div>
         </div>
       </header>
 
-      <ProgressiveBlur side="bottom" />
       <footer className="composer">
-        <div className="bar" data-glass-skip>
-          <LiquidGlass isPill radius={26} sceneCanvasRef={sceneRef} />
+        <div className="bar">
+          <LiquidGlass isPill radius={26} sceneCanvasRef={sceneRef} glow={0} shadow={0} contour={0.8} />
           <input
             type="text"
             value={input}

@@ -24,38 +24,40 @@ body {
   overflow: hidden;
 }
 
-/* Прогрессивное размытие: шапка и строка без фона, сообщения уходят под них */
-
-.pblur {
-  position: absolute;
-  left: 0;
-  right: 0;
-  height: 150px; /* = ZONE_PX */
-  z-index: 3;
-  pointer-events: none;
-}
-
-.pblur.top {
-  top: 0;
-}
-
-.pblur.bottom {
-  bottom: 0;
-}
-
-.pblurLayer {
+/* Сцена: canvas с чатом, растянут на весь экран */
+.scene {
   position: absolute;
   inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 0;
 }
 
-/* Шапка */
+/* Прокрутка: нативный скролл, содержимое нарисовано на сцене */
+.scroller {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.scroller::-webkit-scrollbar {
+  display: none;
+}
+
+.spacer {
+  width: 1px;
+}
+
+/* Шапка: без фона, пропускает касания к прокрутке */
 
 .header {
   position: absolute;
   top: 0;
   left: 0;
   right: 0;
-  z-index: 4;
+  z-index: 3;
   padding: calc(16px + env(safe-area-inset-top)) 16px 8px;
   display: flex;
   justify-content: center;
@@ -92,103 +94,14 @@ body {
   z-index: 1;
 }
 
-/* Сообщения */
-
-.messages {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 0;
-  right: 0;
-  overflow-y: auto;
-  padding: calc(150px + env(safe-area-inset-top)) 16px calc(150px + env(safe-area-inset-bottom));
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-  width: 100%;
-  max-width: 680px;
-  margin: 0 auto;
-  scrollbar-width: none;
-}
-
-.messages::-webkit-scrollbar {
-  display: none;
-}
-
-.userMsg {
-  align-self: flex-end;
-  max-width: 80%;
-  background: #2c2c2e;
-  color: #ffffff;
-  padding: 10px 16px;
-  border-radius: 22px 22px 0 22px;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  line-height: 1.4;
-  font-size: 16px;
-}
-
-.agentMsg {
-  align-self: stretch;
-  min-width: 0;
-  color: #ffffff;
-}
-
-.agentText {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  line-height: 1.5;
-  font-size: 16px;
-}
-
-.chunk {
-  animation: fadeIn 0.45s ease-out both;
-}
-
-@keyframes fadeIn {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-
-.actions {
-  display: flex;
-  gap: 4px;
-  margin-top: 8px;
-}
-
-.actionBtn {
-  width: 32px;
-  height: 32px;
-  border-radius: 50%;
-  border: 0;
-  background: transparent;
-  color: #8e8e93;
-  display: grid;
-  place-items: center;
-  cursor: pointer;
-}
-
-.actionBtn:hover {
-  color: #ffffff;
-  background: rgba(255, 255, 255, 0.08);
-}
-
-.actionBtn.active {
-  color: #ffffff;
-}
-
-/* Строка ввода */
+/* Строка ввода: без фона, пропускает касания к прокрутке */
 
 .composer {
   position: absolute;
   left: 0;
   right: 0;
   bottom: 0;
-  z-index: 4;
+  z-index: 3;
   padding: 12px 16px calc(12px + env(safe-area-inset-bottom));
   pointer-events: none;
 }
@@ -202,8 +115,8 @@ body {
   align-items: center;
   gap: 8px;
   height: 52px;
-  /* 6px с обеих сторон: текст слева и кнопка справа стоят на одинаковом расстоянии от грани */
-  padding: 6px;
+  /* текст слева отступает на 16px, кнопка справа на 6px */
+  padding: 6px 6px 6px 16px;
   border-radius: 999px;
 }
 
