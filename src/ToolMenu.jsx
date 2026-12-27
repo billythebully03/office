@@ -1,10 +1,8 @@
 import { useEffect, useRef } from 'react'
-import { CalendarDays, ImagePlus, Plus } from 'lucide-react'
-import { GLASS_STYLE } from './AgentIdentity.jsx'
-import { LiquidGlass } from './glass/LiquidGlass.jsx'
+import { CalendarDays, ImagePlus } from 'lucide-react'
 import { TOOL_ITEMS } from './composerTools.js'
 
-export function ToolMenu({ open, searchEnabled, usageVisible, sceneCanvasRef, onToggle, onClose, onMention, onSearch, onUsage, onPhoto, onCalendar }) {
+export function ToolMenu({ open, searchEnabled, usageVisible, onToggle, onClose, onMention, onSearch, onUsage, onPhoto, onCalendar, onMemory }) {
   const ref = useRef(null)
 
   useEffect(() => {
@@ -13,7 +11,14 @@ export function ToolMenu({ open, searchEnabled, usageVisible, sceneCanvasRef, on
       if (!ref.current?.contains(event.target)) onClose()
     }
     const key = (event) => {
-      if (event.key === 'Escape') onClose()
+      if (event.key === 'Escape') { event.preventDefault(); onClose(); ref.current?.querySelector('.toolsBtn')?.focus(); return }
+      if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+      const buttons = [...(ref.current?.querySelectorAll('.toolDrop') || [])]
+      if (!buttons.length) return
+      event.preventDefault()
+      const current = buttons.indexOf(document.activeElement)
+      const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : current < 0 ? event.key === 'ArrowUp' ? buttons.length - 1 : 0 : (current + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length
+      buttons[next]?.focus()
     }
     document.addEventListener('pointerdown', outside)
     document.addEventListener('keydown', key)
@@ -31,26 +36,29 @@ export function ToolMenu({ open, searchEnabled, usageVisible, sceneCanvasRef, on
         aria-label="Инструменты"
         aria-expanded={open}
         aria-controls="tools-menu"
+        aria-haspopup="menu"
         onClick={onToggle}
       >
-        <Plus size={22} strokeWidth={1.8} className="toolsIcon" aria-hidden="true" />
+        <img src="/tools.png" alt="" width="22" height="22" className="toolsIcon" draggable="false" />
       </button>
-      <div id="tools-menu" className="toolMenu" data-open={open ? 'true' : 'false'} aria-hidden={!open}>
+      <div id="tools-menu" className="toolMenu" data-open={open ? 'true' : 'false'} aria-hidden={!open} role="menu" aria-label="Инструменты">
         {TOOL_ITEMS.map((tool, index) => (
           <button
             key={tool.id}
             type="button"
             className={`toolDrop toolDrop-${tool.id}${(tool.id === 'search' && searchEnabled) || (tool.id === 'usage' && usageVisible) ? ' is-active' : ''}`}
-            style={{ '--tool-x': `${tool.x}px`, '--tool-y': `${tool.y}px`, '--tool-delay': `${tool.delay}ms`, '--tool-close-delay': `${(TOOL_ITEMS.length - index - 1) * 35}ms` }}
+            style={{ '--tool-index': index }}
+            role="menuitem"
             aria-label={tool.label}
             aria-pressed={tool.id === 'search' ? searchEnabled : tool.id === 'usage' ? usageVisible : undefined}
             tabIndex={open ? 0 : -1}
             onPointerDown={tool.id === 'mention' ? (event) => event.preventDefault() : undefined}
             onMouseDown={tool.id === 'mention' ? (event) => event.preventDefault() : undefined}
-            onClick={tool.id === 'mention' ? onMention : tool.id === 'search' ? onSearch : tool.id === 'usage' ? onUsage : tool.id === 'photo' ? onPhoto : onCalendar}
+            onClick={tool.id === 'mention' ? onMention : tool.id === 'search' ? onSearch : tool.id === 'usage' ? onUsage : tool.id === 'photo' ? onPhoto : tool.id === 'memory' ? onMemory : onCalendar}
           >
-            <LiquidGlass {...GLASS_STYLE} sceneCanvasRef={sceneCanvasRef} />
-            {tool.image ? <img src={tool.image} alt="" width="20" height="20" draggable="false" /> : tool.icon === 'photo' ? <ImagePlus size={20} strokeWidth={1.8} aria-hidden="true" /> : <CalendarDays size={20} strokeWidth={1.8} aria-hidden="true" />}
+            {tool.image ? <img src={tool.image} alt="" width="22" height="22" draggable="false" /> : tool.icon === 'photo' ? <ImagePlus size={21} strokeWidth={1.8} aria-hidden="true" /> : <CalendarDays size={21} strokeWidth={1.8} aria-hidden="true" />}
+            <span>{tool.label}</span>
+            {(tool.id === 'search' && searchEnabled || tool.id === 'usage' && usageVisible) && <i aria-hidden="true" />}
           </button>
         ))}
       </div>

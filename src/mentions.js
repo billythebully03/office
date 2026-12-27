@@ -67,12 +67,15 @@ export function replaceMention(text, mention, agent) {
   return { text: text.slice(0, mention.start) + inserted + text.slice(mention.end), caret: mention.start + inserted.length }
 }
 
-export function resolveMentionAgent(text) {
+export function resolveMentionAgents(text) {
   const expression = /@([\p{L}\p{N}_-]+)/gu
+  const found = []
   for (const match of text.matchAll(expression)) {
     if (match.index > 0 && !boundary.test(text[match.index - 1])) continue
     const agent = agentForMention(match[1])
-    if (agent) return agent
+    if (agent && !found.some((item) => item.id === agent.id)) found.push(agent)
   }
-  return null
+  return found
 }
+
+export function resolveMentionAgent(text) { return resolveMentionAgents(text)[0] || null }

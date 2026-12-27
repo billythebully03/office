@@ -80,21 +80,29 @@ function createLine(parent, index) {
   return element
 }
 
-function renderTable(node, entry) {
+function renderTable(node, entry, onScroll) {
   node.classList.add('markdownTableText')
   node.setAttribute('role', 'table')
-  node.setAttribute('aria-label', 'Таблица')
+  node.setAttribute('aria-label', entry.scrollable ? 'Таблица, можно прокручивать по горизонтали' : 'Таблица')
   node.setAttribute('aria-colcount', String(entry.columns.length))
   node.setAttribute('aria-rowcount', String(entry.rows.length))
+  node.dataset.scrollable = String(Boolean(entry.scrollable))
+  node.tabIndex = entry.scrollable ? 0 : -1
   node.style.left = `${entry.x}px`
   node.style.top = `${entry.y}px`
   node.style.width = `${entry.width}px`
-  node.style.height = `${entry.height}px`
+  node.style.height = `${entry.height + (entry.scrollable ? 6 : 0)}px`
+  node._officeScrollCallback = onScroll
+  if (!node._officeScrollListener) {
+    node._officeScrollListener = () => node._officeScrollCallback?.(entry.id, node.scrollLeft)
+    node.addEventListener('scroll', node._officeScrollListener, { passive: true })
+  }
   for (let rowIndex = 0; rowIndex < entry.rows.length; rowIndex++) {
     const row = entry.rows[rowIndex]
     let rowNode = node.children[rowIndex]
     if (!rowNode) { rowNode = document.createElement('div'); rowNode.className = 'markdownTableRow'; rowNode.setAttribute('role', 'row'); node.append(rowNode) }
     rowNode.style.top = `${row.y}px`
+    rowNode.style.width = `${entry.contentWidth || entry.width}px`
     rowNode.style.height = `${row.height}px`
     rowNode.dataset.striped = String(isStripedTableRow(rowIndex))
     for (let columnIndex = 0; columnIndex < row.cells.length; columnIndex++) {
@@ -102,6 +110,7 @@ function renderTable(node, entry) {
       let cellNode = rowNode.children[columnIndex]
       if (!cellNode) { cellNode = document.createElement('div'); cellNode.className = 'markdownTableCell'; rowNode.append(cellNode) }
       cellNode.setAttribute('role', cell.header ? 'columnheader' : 'cell')
+      cellNode.setAttribute('aria-label', cell.lines.map((line) => line.text).join(' '))
       cellNode.dataset.row = String(rowIndex)
       cellNode.dataset.column = String(columnIndex)
       cellNode.style.left = `${cell.x}px`
@@ -115,7 +124,7 @@ function renderTable(node, entry) {
   while (node.children.length > entry.rows.length) node.lastElementChild.remove()
 }
 
-export function syncSelectableText(layer, entries, scrollTop) {
+export function syncSelectableText(layer, entries, scrollTop, onTableScroll) {
   if (!layer) return
   layer.style.transform = `translateY(${-scrollTop}px)`
   const signature = JSON.stringify(entries)
@@ -146,7 +155,7 @@ export function syncSelectableText(layer, entries, scrollTop) {
     else if (entry.role === 'usage') node.setAttribute('aria-label', `Использование: ${entry.lines[0]?.text || ''}`)
     else node.removeAttribute('aria-label')
     if (entry.role === 'table') {
-      renderTable(node, entry)
+      renderTable(node, entry, onTableScroll)
       continue
     }
     node.classList.remove('markdownTableText')

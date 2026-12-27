@@ -2,14 +2,14 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ArrowUp } from 'lucide-react'
 import { LiquidGlass } from './glass/LiquidGlass.jsx'
 import { AgentIdentity, GLASS_STYLE } from './AgentIdentity.jsx'
-import { ALL_AGENTS, BILL } from './agents.js'
+import { ALL_AGENTS, BILL, agentTeam, teamStatus } from './agents.js'
 import { MentionPicker } from './MentionPicker.jsx'
 import { ToolMenu } from './ToolMenu.jsx'
 import { Landing } from './Landing.jsx'
 import { PlannerForm } from './PlannerForm.jsx'
 import { officeRequest } from './officeApi.js'
 import { scheduleImage } from './scheduleImages.js'
-import { agentForMention, filterMentionAgents, getMentionAtCaret, insertMentionTrigger, insertMessageMention, replaceMention, resolveMentionAgent } from './mentions.js'
+import { agentForMention, filterMentionAgents, getMentionAtCaret, insertMentionTrigger, insertMessageMention, replaceMention, resolveMentionAgents } from './mentions.js'
 import { markdownText, markdownWords, streamMarkdown } from './markdown.js'
 import { ChatScene } from './scene/chatScene.js'
 import { gestureAxis } from './scene/scrollGesture.js'
@@ -29,7 +29,7 @@ export default function App() {
   const [sendPng, setSendPng] = useState(true) // send.png из public/, иначе стрелка Lucide
   const [hasMessages, setHasMessages] = useState(false)
   const [snowEnabled, setSnowEnabled] = useState(() => resolveSnowMode(window.location.search, import.meta.env.VITE_SNOW_MODE))
-  const [activeAgent, setActiveAgent] = useState(BILL)
+  const [activeAgents, setActiveAgents] = useState([BILL])
   const [statusText, setStatusText] = useState('')
   const [toolsOpen, setToolsOpen] = useState(false)
   const [searchEnabled, setSearchEnabled] = useState(false)
@@ -42,9 +42,6 @@ export default function App() {
   const [onboarding, setOnboarding] = useState(false)
   const [formEntries, setFormEntries] = useState([])
   const [attachments, setAttachments] = useState([])
-  const [access, setAccess] = useState(false)
-  const [accessValue, setAccessValue] = useState('')
-  const [accessError, setAccessError] = useState('')
   const [notice, setNotice] = useState('')
   const snowOverrideRef = useRef(false)
   const appRef = useRef(null)
@@ -243,6 +240,7 @@ export default function App() {
 
     const onWheel = (event) => {
       if (event.ctrlKey) return
+      if (event.target?.closest?.('.markdownTableText[data-scrollable="true"]') && (event.shiftKey || Math.abs(event.deltaX) > Math.abs(event.deltaY))) return
       event.preventDefault()
       const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? (viewportRef.current?.height || 1) : 1
       st.v = 0
@@ -415,7 +413,7 @@ export default function App() {
 
   function setResponse(message, response, startedAt, immediate = false) {
     const agent = ALL_AGENTS.find((entry) => entry.id === response.agent) || BILL
-    setActiveAgent(agent); setStatusText(markdownText(response.text || ''))
+    setActiveAgents(agentTeam(response.agents?.length ? response.agents : [agent])); setStatusText(markdownText(response.text || ''))
     message.calling = null; message.activities = []; message.form = response.form || null
     message.usage = response.usage || { tokens: 0, requests: 0 }
     if (typeof response.onboarding === 'boolean') setOnboarding(response.onboarding)
@@ -424,31 +422,21 @@ export default function App() {
 
   async function startOffice() {
     if (starting || busyRef.current) return
-    setStarting(true); setAccessError('')
+    setStarting(true)
     try {
       const result = await officeRequest({ action: 'start' })
-      setAccess(false); setStarted(true); startedRef.current = true; setHasMessages(true)
+      setStarted(true); startedRef.current = true; setHasMessages(true)
       const message = newAgent({ showActions: false })
       onboardingMessageRef.current = message
       messagesRef.current = [message]
       setOnboarding(Boolean(result.onboarding))
-      if (result.persistent === false) notify('Демо: данные пока в памяти процесса. Для сохранения подключи Supabase.')
+      if (result.persistent === false) notify('Пока данные сохраняются только в этой сессии.')
       setResponse(message, result, performance.now(), true)
       S.current.scrollToEnd = true
       repaint()
     } catch (error) {
-      if (error.setup) notify(error.message)
-      else if (error.auth) setAccess(true)
-      else notify(error.message)
+      notify(error.message)
     } finally { setStarting(false) }
-  }
-
-  async function loginOffice() {
-    if (!accessValue.trim() || starting) return
-    setStarting(true); setAccessError('')
-    try { await officeRequest({ action: 'login', token: accessValue }); setAccessValue(''); setAccess(false); const result = await officeRequest({ action: 'start' }); setStarted(true); startedRef.current = true; setHasMessages(true); const message = newAgent({ showActions: false }); onboardingMessageRef.current = message; messagesRef.current = [message]; setOnboarding(Boolean(result.onboarding)); setResponse(message, result, performance.now(), true); S.current.scrollToEnd = true; repaint() }
-    catch (error) { setAccessError(error.message) }
-    finally { setStarting(false) }
   }
 
   function openPhoto(auto = false) { photoAutoRef.current = auto; photoRef.current?.click(); setToolsOpen(false) }
@@ -464,22 +452,23 @@ export default function App() {
     if (photoRef.current) photoRef.current.value = ''
   }
 
-  function expectedAgent(text, images = []) {
-    if (searchEnabled) return ALL_AGENTS.find((agent) => agent.id === 'ralph')
-    if (images.length || onboarding && /расписани|пн|понедельник|вторник|среда|четверг|пятница/i.test(text)) return ALL_AGENTS.find((agent) => agent.id === 'patrick')
-    const requested = resolveMentionAgent(text)
-    if (requested) return requested
-    if (/расписани|календар|встреч|событи|занят|урок|отмен|поставь|покажи/i.test(text)) return ALL_AGENTS.find((agent) => agent.id === 'todd')
-    if (/поиск|найди|поищи|интернет/i.test(text)) return ALL_AGENTS.find((agent) => agent.id === 'ralph')
-    if (/запомни|помни|вспомни/i.test(text)) return ALL_AGENTS.find((agent) => agent.id === 'josy')
-    return BILL
+  function expectedAgents(text, images = []) {
+    const find = (id) => ALL_AGENTS.find((agent) => agent.id === id) || BILL
+    const requested = resolveMentionAgents(text)
+    if (requested.length) return searchEnabled && !requested.some((agent) => agent.id === 'ralph') ? [...requested, find('ralph')] : requested
+    if (images.length || /\d{1,2}:\d{2}\s*[–—-]\s*\d{1,2}:\d{2}/u.test(text) && /понедельник|вторник|сред|четверг|пятниц|суббот|воскресен|расписан/iu.test(text) || onboarding && /расписани|пн|понедельник|вторник|среда|четверг|пятница|суббота|воскресенье/iu.test(text)) return [find('todd'), find('patrick')]
+    const calendar = /расписани|календар|встреч|событи|занят|урок|отмен|поставь|покажи/iu.test(text)
+    const memory = /запомни|помни|вспомни/iu.test(text)
+    const search = searchEnabled || /поиск|найди|поищи|интернет/iu.test(text)
+    const team = [...(calendar ? [find('todd')] : []), ...(memory ? [find('josy')] : []), ...(search ? [find('ralph')] : [])]
+    return team.length ? agentTeam(team) : [BILL]
   }
 
   async function send(value = input, suppliedImages = attachments, choice = null) {
     const text = typeof value === 'string' ? value.trim() : ''
     const images = suppliedImages || []
     if ((!text && !images.length && !choice) || busyRef.current) return
-    const startedAt = performance.now(); const selected = expectedAgent(text, images)
+    const startedAt = performance.now(); const selected = expectedAgents(text, images)
     const previous = onboardingMessageRef.current
     const proposal = messagesRef.current.slice().reverse().find((item) => item.role === 'agent' && item.form?.kind === 'proposal')
     const updateProposal = proposal && (Boolean(choice) || /^(да|нет|ок|окей|подходит|другое время|отмена|передумал|передумала)/iu.test(text))
@@ -489,11 +478,11 @@ export default function App() {
       if (text || images.length) messagesRef.current = [...messagesRef.current, { id: crypto.randomUUID(), role: 'user', text: text || 'Фото расписания' }]
       messagesRef.current = [...messagesRef.current, message]
     } else { message.form = null; message.markdown = ''; message.words = [] }
-    message.calling = { text: selected.id === 'bill' ? 'Думаю…' : `Зову ${selected.called}…`, startedAt, image: selected.image }
+    message.calling = { text: teamStatus(selected, Boolean(images.length) || /расписан|занят|урок/iu.test(text)), startedAt, image: selected[0].image, persistent: true }
     message.activities = []
-    S.current.scrollToEnd = true; setInput(''); setAttachments([]); setHasMessages(true); setBusy(true); busyRef.current = true; setToolsOpen(false); setMention(null); setMentionOpen(false); setStatusText(message.calling.text); setActiveAgent(selected.id === 'bill' ? BILL : selected); repaint()
+    S.current.scrollToEnd = true; setInput(''); setAttachments([]); setHasMessages(true); setBusy(true); busyRef.current = true; setToolsOpen(false); setMention(null); setMentionOpen(false); setStatusText(message.calling.text); setActiveAgents(selected); repaint()
     try {
-      const requestText = searchEnabled && text && !/найди|поищи|поиск|интернет/i.test(text) ? `Найди в интернете: ${text}` : text
+      const requestText = searchEnabled && text ? `${/найди|поищи|поиск|интернет/iu.test(text) ? '' : 'Найди в интернете: '}${text}${resolveMentionAgents(text).some((agent) => agent.id === 'ralph') ? '' : ' @ralph'}` : text
       const response = await officeRequest({ action: 'message', text: requestText, choice, images: images.map(({ data, mimeType }) => ({ data, mimeType })) })
       if (response.update && !update && previous) {
         messagesRef.current = messagesRef.current.filter((item) => item.id !== message.id)
@@ -504,14 +493,14 @@ export default function App() {
       if (response.onboarding === false) setOnboarding(false)
       S.current.scrollToEnd = true
     } catch (error) {
-      if (error.auth) { setAccess(true); setStarted(false); startedRef.current = false; setHasMessages(false); setBusy(false); busyRef.current = false; return }
       setResponse(message, { agent: 'bill', text: error.message }, startedAt, true)
     } finally { repaint() }
   }
 
   function submitForm(text, kind, choice = null) { send(text, [], choice) }
 
-  function openCalendar() { setToolsOpen(false); send('Покажи моё расписание на неделю', []) }
+  function openCalendar() { setToolsOpen(false); if (onboarding) { notify('Календарь откроется после знакомства.'); return }; send('Покажи моё расписание на неделю', []) }
+  function openMemory() { setToolsOpen(false); if (onboarding) { notify('Память откроется после знакомства.'); return }; send('Что ты помнишь?', []) }
 
   useEffect(() => {
     if (!mentionOpen) return
@@ -585,8 +574,8 @@ export default function App() {
         <div className="formLayer"><div ref={formLayerRef} className="formContent">{formEntries.map((entry) => <PlannerForm key={entry.id} entry={entry} busy={busy} sceneCanvasRef={sceneRef} onSubmit={submitForm} onPhoto={openPhoto} />)}</div></div>
       </div>
 
-      {!started && <Landing onStart={startOffice} loading={starting} access={access} onAccess={loginOffice} accessValue={accessValue} onAccessChange={setAccessValue} accessError={accessError} />}
-      {notice && <div className="officeNotice" role="status">{notice}</div>}
+      {!started && <Landing onStart={startOffice} loading={starting} />}
+      {notice && !toolsOpen && !mentionOpen && <div className="officeNotice" role="status">{notice}</div>}
       {started && (
         <button
           type="button"
@@ -602,7 +591,7 @@ export default function App() {
       <div className="visuallyHidden" role="status" aria-live="polite">{statusText}</div>
 
       {started && <header className="header">
-        <AgentIdentity agent={activeAgent} sceneCanvasRef={sceneRef} />
+        <AgentIdentity agents={activeAgents} sceneCanvasRef={sceneRef} />
       </header>}
 
       {started && <footer className="composer">
@@ -610,7 +599,7 @@ export default function App() {
           {attachments.length > 0 && <div className="attachmentPreview" aria-label="Прикреплённые фото">{attachments.map((image) => <div key={image.id}><img src={image.preview} alt={image.name} /><button type="button" aria-label={`Убрать ${image.name}`} onClick={() => setAttachments((items) => items.filter((item) => item.id !== image.id))}>×</button></div>)}</div>}
           <div className="bar" ref={barRef}>
           <LiquidGlass {...GLASS_STYLE} sceneCanvasRef={sceneRef} />
-          <ToolMenu open={toolsOpen} searchEnabled={searchEnabled} usageVisible={usageVisible} sceneCanvasRef={sceneRef} onToggle={toggleTools} onClose={() => setToolsOpen(false)} onMention={openMention} onSearch={toggleSearch} onUsage={toggleUsage} onPhoto={() => openPhoto(false)} onCalendar={openCalendar} />
+          <ToolMenu open={toolsOpen} searchEnabled={searchEnabled} usageVisible={usageVisible} onToggle={toggleTools} onClose={() => setToolsOpen(false)} onMention={openMention} onSearch={toggleSearch} onUsage={toggleUsage} onPhoto={() => openPhoto(false)} onCalendar={openCalendar} onMemory={openMemory} />
           <input
             ref={inputRef}
             type="text"
