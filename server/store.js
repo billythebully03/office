@@ -25,9 +25,12 @@ export class SupabaseStore {
   async request(table, { query = '', method = 'GET', body, prefer } = {}) {
     let response
     try { response = await fetch(`${this.url}/rest/v1/${table}${query}`, { method, headers: this.headers(prefer), ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(12_000) }) } catch (error) { throw new Error('Не удалось связаться с Supabase. Проверь проект и попробуй ещё раз.', { cause: error }) }
-    if (!response.ok) { const details = await response.text().catch(() => ''); if (response.status === 404 || response.status === 400) throw new Error('Таблицы офиса не найдены. Выполни supabase/schema.sql в SQL Editor.', { cause: details }); throw new Error('Supabase сейчас недоступен. Проверь ключ и не приостановлен ли проект.', { cause: details }) }
-    if (response.status === 204) return null
-    return response.json()
+    if (response.status === 204 || response.status === 205) return null
+    let raw
+    try { raw = await response.text() } catch (error) { throw new Error('Не удалось прочитать ответ Supabase. Попробуй ещё раз.', { cause: error }) }
+    if (!response.ok) { if (response.status === 404 || response.status === 400) throw new Error('Таблицы офиса не найдены. Выполни supabase/schema.sql в SQL Editor.', { cause: raw }); throw new Error('Supabase сейчас недоступен. Проверь ключ и не приостановлен ли проект.', { cause: raw }) }
+    if (!raw.trim()) return null // PostgREST may return 201 with no body for return=minimal.
+    try { return JSON.parse(raw) } catch (error) { throw new Error('Supabase вернул некорректный ответ. Проверь SUPABASE_URL и попробуй ещё раз.', { cause: error }) }
   }
   async workspace() { const rows = await this.request('office_workspace', { query: `?id=eq.${OWNER}&select=data` }); return rows?.[0]?.data || initial(this.env) }
   async saveWorkspace(data) { await this.request('office_workspace', { method: 'POST', query: '?on_conflict=id', body: { id: OWNER, data, updated_at: new Date().toISOString() }, prefer: 'resolution=merge-duplicates,return=minimal' }) }
