@@ -2,11 +2,19 @@ import * as THREE from 'three'
 
 export const ZONE_PX = 150
 export const MAX_BLUR = 9
+export const BOTTOM_BLUR_GAP = 3
+export const BOTTOM_BLUR_RAMP = 12
+export const GLASS_MARGIN = 26
 
-// Одно и то же распределение используется для верхнего и нижнего края.
 export function blurRadius(distance, zone = ZONE_PX, max = MAX_BLUR) {
   if (zone <= 0 || distance >= zone) return 0
   const t = Math.max(0, 1 - distance / zone)
+  return max * t * t * (3 - 2 * t)
+}
+
+export function bottomBlurRadius(distance, ramp = BOTTOM_BLUR_RAMP, max = MAX_BLUR) {
+  if (distance <= 0 || ramp <= 0) return 0
+  const t = Math.min(distance / ramp, 1)
   return max * t * t * (3 - 2 * t)
 }
 
@@ -26,11 +34,17 @@ uniform vec2 uResolution;
 uniform vec2 uDirection;
 uniform float uZone;
 uniform float uMaxBlur;
+uniform float uTopEdge;
+uniform float uBottomStart;
+uniform float uBottomRamp;
 
 void main() {
-  float edge = min(vUv.y, 1.0 - vUv.y) * uResolution.y;
-  float t = clamp(1.0 - edge / uZone, 0.0, 1.0);
-  float radius = uMaxBlur * t * t * (3.0 - 2.0 * t);
+  float y = (1.0 - vUv.y) * uResolution.y;
+  float top = clamp(1.0 - (y - uTopEdge) / uZone, 0.0, 1.0);
+  float bottom = clamp((y - uBottomStart) / uBottomRamp, 0.0, 1.0);
+  float topRadius = uMaxBlur * top * top * (3.0 - 2.0 * top);
+  float bottomRadius = uMaxBlur * bottom * bottom * (3.0 - 2.0 * bottom);
+  float radius = max(topRadius, bottomRadius);
   if (radius < 0.05) {
     gl_FragColor = texture2D(uSource, vUv);
     return;
@@ -128,6 +142,9 @@ export class ProgressiveBlur {
         uDirection: { value: new THREE.Vector2() },
         uZone: { value: 0 },
         uMaxBlur: { value: 0 },
+        uTopEdge: { value: 0 },
+        uBottomStart: { value: 0 },
+        uBottomRamp: { value: 0 },
       }
       this.material = new THREE.ShaderMaterial({ vertexShader, fragmentShader, uniforms: this.uniforms, depthTest: false, depthWrite: false })
       this.geometry = new THREE.PlaneGeometry(2, 2)
@@ -177,48 +194,71 @@ export class ProgressiveBlur {
     }
   }
 
-  bands(zone, draw) {
+  bands(topEdge, topZone, bottomStart, bottomEnd, draw) {
     this.renderer.setScissorTest(false)
     this.renderer.clear()
     this.renderer.setScissorTest(true)
-    this.renderer.setScissor(0, this.height - zone, this.width, zone)
-    draw()
-    this.renderer.setScissor(0, 0, this.width, zone)
-    draw()
+    if (topZone > 0) {
+      this.renderer.setScissor(0, this.height - topEdge - topZone, this.width, topZone)
+      draw()
+    }
+    if (bottomEnd > bottomStart) {
+      this.renderer.setScissor(0, this.height - bottomEnd, this.width, bottomEnd - bottomStart)
+      draw()
+    }
     this.renderer.setScissorTest(false)
   }
 
-  apply(ctx, scale) {
+  getGeometry(scale, topEdge = 0, bottomStart, bottomEnd) {
+    const height = this.height / scale
+    const start = Math.max(0, Math.min(height, bottomStart ?? height - 68))
+    const end = Math.max(start, Math.min(height, bottomEnd ?? height))
+    const edge = Math.max(0, Math.min(start, topEdge))
+    const topZone = Math.min(ZONE_PX, Math.max(1, (start - edge) / 2))
+    return { topEdge: edge, topZone, bottomStart: start, bottomEnd: end }
+  }
+
+  apply(ctx, scale, options = {}) {
     const { width, height } = this
-    const zone = Math.max(1, Math.ceil(Math.min(ZONE_PX * scale, height / 2)))
+    const geometry = this.getGeometry(scale, options.topEdge, options.bottomStart, options.bottomEnd)
+    const topEdge = Math.floor(geometry.topEdge * scale)
+    const topZone = Math.ceil(geometry.topZone * scale)
+    const bottomStart = Math.floor(geometry.bottomStart * scale)
+    const bottomEnd = Math.ceil(geometry.bottomEnd * scale)
     if (!this.renderer) {
-      this.applyFallback(ctx, scale)
+      this.applyFallback(ctx, scale, geometry)
       return
     }
 
     const { renderer, uniforms, texture, target } = this
-    uniforms.uZone.value = Math.min(ZONE_PX * scale, height / 2)
+    uniforms.uZone.value = Math.max(1, geometry.topZone * scale)
     uniforms.uMaxBlur.value = MAX_BLUR * scale
+    uniforms.uTopEdge.value = geometry.topEdge * scale
+    uniforms.uBottomStart.value = geometry.bottomStart * scale
+    uniforms.uBottomRamp.value = BOTTOM_BLUR_RAMP * scale
     texture.needsUpdate = true
     uniforms.uSource.value = texture
     uniforms.uDirection.value.set(1, 0)
     renderer.setRenderTarget(target)
-    this.bands(zone, () => renderer.render(this.scene, this.camera))
+    this.bands(topEdge, topZone, bottomStart, bottomEnd, () => renderer.render(this.scene, this.camera))
 
     uniforms.uSource.value = target.texture
     uniforms.uDirection.value.set(0, 1)
     renderer.setRenderTarget(null)
-    this.bands(zone, () => renderer.render(this.scene, this.camera))
+    this.bands(topEdge, topZone, bottomStart, bottomEnd, () => renderer.render(this.scene, this.camera))
 
-    ctx.drawImage(this.canvas, 0, 0, width, zone, 0, 0, width, zone)
-    ctx.drawImage(this.canvas, 0, height - zone, width, zone, 0, height - zone, width, zone)
+    if (topZone > 0) ctx.drawImage(this.canvas, 0, topEdge, width, topZone, 0, topEdge, width, topZone)
+    if (bottomEnd > bottomStart) ctx.drawImage(this.canvas, 0, bottomStart, width, bottomEnd - bottomStart, 0, bottomStart, width, bottomEnd - bottomStart)
   }
 
-  applyFallback(ctx, scale) {
+  applyFallback(ctx, scale, geometry) {
     const { width, height, source } = this
     const w = Math.max(1, Math.round(width / scale))
     const h = Math.max(1, Math.round(height / scale))
-    const z = Math.min(h / 2, ZONE_PX)
+    const topEdge = Math.min(h, geometry.topEdge)
+    const topZone = Math.min(h - topEdge, geometry.topZone)
+    const bottomStart = Math.min(h, geometry.bottomStart)
+    const bottomEnd = Math.min(h, geometry.bottomEnd)
     if (!this.work || this.work.width !== w || this.work.height !== h) {
       this.work = canvas()
       this.work.width = w
@@ -251,33 +291,39 @@ export class ProgressiveBlur {
         blurred.putImageData(gaussianPixels(original, radius), 0, 0)
       }
 
-      mask.clearRect(0, 0, w, h)
-      mask.globalCompositeOperation = 'source-over'
-      mask.drawImage(this.blurred, 0, 0)
-      mask.globalCompositeOperation = 'destination-in'
+      const drawBand = (y, bandHeight, gradient) => {
+        if (bandHeight <= 0) return
+        mask.clearRect(0, 0, w, h)
+        mask.globalCompositeOperation = 'source-over'
+        mask.drawImage(this.blurred, 0, 0)
+        mask.globalCompositeOperation = 'destination-in'
+        mask.fillStyle = gradient
+        mask.fillRect(0, y, w, bandHeight)
+        mask.globalCompositeOperation = 'source-over'
+        ctx.imageSmoothingEnabled = true
+        ctx.imageSmoothingQuality = 'high'
+        ctx.drawImage(this.mask, 0, y, w, bandHeight, 0, y * scale, width, bandHeight * scale)
+      }
 
       const start = 1 - (i + 1) / FALLBACK_LEVELS.length
       const end = 1 - i / FALLBACK_LEVELS.length
-      const gradient = mask.createLinearGradient(0, 0, 0, h)
-      const stops = [
-        [0, '#fff'],
-        [start * z / h, '#fff'],
-        [end * z / h, 'transparent'],
-        [1 - end * z / h, 'transparent'],
-        [1 - start * z / h, '#fff'],
-        [1, '#fff'],
-      ]
-      let previous = -1
-      for (const [position, color] of stops) {
-        if (position !== previous) gradient.addColorStop(position, color)
-        previous = position
+      if (topZone > 0) {
+        const top = mask.createLinearGradient(0, topEdge, 0, topEdge + topZone)
+        top.addColorStop(0, '#fff')
+        if (start > 0) top.addColorStop(start, '#fff')
+        if (end < 1) top.addColorStop(end, 'transparent')
+        top.addColorStop(1, 'transparent')
+        drawBand(topEdge, topZone, top)
       }
-      mask.fillStyle = gradient
-      mask.fillRect(0, 0, w, h)
-      mask.globalCompositeOperation = 'source-over'
-      ctx.imageSmoothingEnabled = true
-      ctx.imageSmoothingQuality = 'high'
-      ctx.drawImage(this.mask, 0, 0, w, h, 0, 0, width, height)
+
+      if (bottomEnd > bottomStart) {
+        const bottom = mask.createLinearGradient(0, bottomStart, 0, bottomStart + BOTTOM_BLUR_RAMP)
+        bottom.addColorStop(0, 'transparent')
+        if (i > 0) bottom.addColorStop(i / FALLBACK_LEVELS.length, 'transparent')
+        if (i < FALLBACK_LEVELS.length - 1) bottom.addColorStop((i + 1) / FALLBACK_LEVELS.length, '#fff')
+        bottom.addColorStop(1, '#fff')
+        drawBand(bottomStart, bottomEnd - bottomStart, bottom)
+      }
     }
   }
 

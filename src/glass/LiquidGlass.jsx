@@ -189,8 +189,13 @@ export function LiquidGlass({
 
     const margin = 26
 
-    let baseW = container.clientWidth || 1
-    let baseH = container.clientHeight || 1
+    const measure = () => {
+      const rect = container.getBoundingClientRect()
+      return { width: Math.round(rect.width * 100) / 100 || 1, height: Math.round(rect.height * 100) / 100 || 1 }
+    }
+    const initial = measure()
+    let baseW = initial.width
+    let baseH = initial.height
     let totalW = baseW + margin * 2
     let totalH = baseH + margin * 2
 
@@ -262,14 +267,20 @@ export function LiquidGlass({
 
     let frameId
     let sceneVersion = -1
+    let rendered = false
+    let lastOffsetX = NaN
+    let lastOffsetY = NaN
+    let lastScreenW = NaN
+    let lastScreenH = NaN
     const render = () => {
+      let changed = !rendered
       const nextPixelRatio = Math.min(window.devicePixelRatio || 1, 2)
       if (nextPixelRatio !== pixelRatio) {
         pixelRatio = nextPixelRatio
         renderer.setPixelRatio(pixelRatio)
+        changed = true
       }
-      const curW = container.clientWidth
-      const curH = container.clientHeight
+      const { width: curW, height: curH } = measure()
       if (curW > 0 && curH > 0 && (curW !== baseW || curH !== baseH)) {
         baseW = curW
         baseH = curH
@@ -279,18 +290,24 @@ export function LiquidGlass({
         uniforms.uResolution.value.set(totalW, totalH)
         uniforms.uGlassCenter.value.set(totalW / 2, totalH / 2)
         uniforms.uGlassSize.value.set(baseW, baseH)
+        changed = true
       }
 
       const rect = container.getBoundingClientRect()
       const sceneRect = sceneCanvas?.getBoundingClientRect()
-      uniforms.uGlobalOffset.value.set(
-        rect.left - margin - (sceneRect?.left || 0),
-        rect.top - margin - (sceneRect?.top || 0),
-      )
-      uniforms.uScreenResolution.value.set(
-        sceneRect?.width || window.innerWidth || 1,
-        sceneRect?.height || window.innerHeight || 1,
-      )
+      const offsetX = rect.left - margin - (sceneRect?.left || 0)
+      const offsetY = rect.top - margin - (sceneRect?.top || 0)
+      const screenW = sceneRect?.width || window.innerWidth || 1
+      const screenH = sceneRect?.height || window.innerHeight || 1
+      if (offsetX !== lastOffsetX || offsetY !== lastOffsetY || screenW !== lastScreenW || screenH !== lastScreenH) {
+        uniforms.uGlobalOffset.value.set(offsetX, offsetY)
+        uniforms.uScreenResolution.value.set(screenW, screenH)
+        lastOffsetX = offsetX
+        lastOffsetY = offsetY
+        lastScreenW = screenW
+        lastScreenH = screenH
+        changed = true
+      }
 
       // Размер canvas меняется вместе с клавиатурой; хранилище WebGL нужно перевыделить.
       if (sceneTexture && (sceneCanvas.width !== textureWidth || sceneCanvas.height !== textureHeight)) {
@@ -298,14 +315,19 @@ export function LiquidGlass({
         sceneTexture = createSceneTexture()
         uniforms.uSceneTex.value = sceneTexture
         sceneVersion = -1
+        changed = true
       }
       const version = sceneCanvas?.sceneVersion
       if (sceneTexture && (version === undefined || version !== sceneVersion)) {
         sceneTexture.needsUpdate = true
         sceneVersion = version
+        changed = true
       }
 
-      renderer.render(scene, camera)
+      if (changed) {
+        renderer.render(scene, camera)
+        rendered = true
+      }
       frameId = requestAnimationFrame(render)
     }
     render()

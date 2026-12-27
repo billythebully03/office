@@ -18,6 +18,8 @@ body {
 }
 
 .app {
+  --composer-width: 680px;
+  --composer-gutter: 16px;
   position: fixed;
   top: var(--app-top, 0px);
   left: var(--app-left, 0px);
@@ -29,12 +31,116 @@ body {
 }
 
 /* Сцена: canvas с чатом, растянут на весь экран */
-.scene {
+.scene,
+.snowfall {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
+  pointer-events: none;
+}
+
+.scene {
   z-index: 0;
+}
+
+.snowfall {
+  z-index: 2;
+}
+
+.emptyGreeting {
+  position: absolute;
+  top: var(--greeting-top, 47%);
+  left: 0;
+  right: 0;
+  z-index: 2;
+  transform: translateY(-50%);
+  text-align: center;
+  pointer-events: none;
+  opacity: 1;
+  visibility: visible;
+  transition: opacity 350ms ease, visibility 0s linear, top 220ms cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+.greetingLine {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  color: rgba(255, 255, 255, 0.68);
+  font-size: clamp(30px, 8vw, 44px);
+  font-weight: 400;
+  line-height: 1.2;
+}
+
+.emptyGreeting p {
+  margin: 0;
+  font: inherit;
+  letter-spacing: -0.035em;
+  text-shadow: 0 0 24px rgba(255, 255, 255, 0.08);
+}
+
+.emptySnowflake {
+  display: inline-block;
+  margin-left: 0.06em;
+  font-size: 0.78em;
+  line-height: 1;
+  vertical-align: 0.04em;
+}
+
+.snowToggle {
+  position: absolute;
+  top: calc(var(--visual-top, 0px) + 16px + env(safe-area-inset-top));
+  right: max(var(--composer-gutter), calc((100% - var(--composer-width)) / 2));
+  z-index: 4;
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: #e5e5ea;
+  cursor: pointer;
+  pointer-events: auto;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.snowIcon {
+  position: relative;
+  z-index: 1;
+  display: block;
+  width: 32px;
+  height: 32px;
+  opacity: 0.88;
+  pointer-events: none;
+  transition: opacity 160ms ease;
+}
+
+.snowToggle[aria-pressed='false'] .snowIcon { opacity: 0.45; }
+
+.snowToggle:focus-visible {
+  outline: 1px solid rgba(255, 255, 255, 0.7);
+  outline-offset: 3px;
+}
+
+.emptyGreeting.is-hidden {
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 350ms ease, visibility 0s linear 350ms, top 220ms cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+.visuallyHidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 /* Слой жестов: прокрутка своя (в JS), поэтому полосы прокрутки нет вовсе */
@@ -50,7 +156,7 @@ body {
 
 .header {
   position: absolute;
-  top: 0;
+  top: var(--visual-top, 0px);
   left: 0;
   right: 0;
   z-index: 3;
@@ -66,28 +172,82 @@ body {
   align-items: center;
 }
 
-.avatar {
-  width: 80px;
-  height: auto;
-  display: block;
+.avatarFrame {
   position: relative;
   z-index: 2; /* Билл наезжает на ячейку */
+  width: 80px;
+  height: 75px;
 }
+
+.avatar {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 80px;
+  height: 75px;
+  object-fit: contain;
+  object-position: center bottom;
+}
+
+.avatar-in { animation: avatar-in 340ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.avatar-out { animation: avatar-out 300ms cubic-bezier(0.4, 0, 0.2, 1) both; }
 
 .nameBadge {
   position: relative;
   z-index: 1;
+  display: block;
+  min-width: 62px;
+  height: 31.2px;
   margin-top: -6px;
   padding: 6px 16px;
   border-radius: 999px;
   font-size: 16px;
   line-height: 1.2;
   color: #e5e5ea;
+  transition: width 340ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nameSizer,
+.nameText {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: max-content;
+  white-space: nowrap;
+  transform: translate(-50%, -50%);
+}
+
+.nameSizer {
+  visibility: hidden;
+  pointer-events: none;
 }
 
 .nameText {
-  position: relative;
   z-index: 1;
+  will-change: opacity, filter;
+}
+
+.nameText-in { animation: name-in 320ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.nameText-out { animation: name-out 280ms cubic-bezier(0.4, 0, 0.2, 1) both; }
+
+@keyframes avatar-in {
+  from { opacity: 0; filter: blur(6px); transform: translateY(1px) scale(0.985); }
+  to { opacity: 1; filter: blur(0); transform: translateY(0) scale(1); }
+}
+
+@keyframes avatar-out {
+  from { opacity: 1; filter: blur(0); transform: translateY(0) scale(1); }
+  to { opacity: 0; filter: blur(6px); transform: translateY(-1px) scale(1.015); }
+}
+
+@keyframes name-in {
+  from { opacity: 0; filter: blur(5px); }
+  to { opacity: 1; filter: blur(0); }
+}
+
+@keyframes name-out {
+  from { opacity: 1; filter: blur(0); }
+  to { opacity: 0; filter: blur(5px); }
 }
 
 .glass-fallback {
@@ -103,24 +263,64 @@ body {
   position: absolute;
   left: 0;
   right: 0;
-  bottom: 0;
+  bottom: var(--keyboard-inset, 0px);
   z-index: 3;
-  padding: 12px 16px calc(12px + env(safe-area-inset-bottom));
+  padding: 12px var(--composer-gutter) calc(6px + env(safe-area-inset-bottom));
   pointer-events: none;
+  transition: bottom 220ms cubic-bezier(0.22, 0.61, 0.36, 1), padding-bottom 220ms cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+.app[data-keyboard-open='true'] .composer {
+  padding-bottom: 6px;
 }
 
 .bar {
   position: relative;
   pointer-events: auto;
-  max-width: 680px;
+  max-width: var(--composer-width);
   margin: 0 auto;
   display: flex;
   align-items: center;
   gap: 8px;
   height: 52px;
-  /* текст слева отступает на 16px, кнопка справа на 6px */
-  padding: 6px 6px 6px 16px;
+  padding: 6px 6px 6px 8px;
   border-radius: 999px;
+}
+
+.app[data-snow-mode='on'] .bar::before {
+  content: '';
+  position: absolute;
+  top: -12px;
+  left: 8px;
+  right: 8px;
+  height: 20px;
+  z-index: 2;
+  touch-action: none;
+  pointer-events: auto;
+}
+
+.toolsBtn {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  flex: 0 0 32px;
+  place-items: center;
+  width: 32px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #e5e5ea;
+  cursor: default;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.toolsIcon {
+  display: block;
+  width: 22px;
+  height: 22px;
+  opacity: 0.72;
+  pointer-events: none;
 }
 
 .bar input {
@@ -160,4 +360,30 @@ body {
 .sendBtn:disabled {
   opacity: 0.3;
   cursor: default;
+}
+
+.composerCredit {
+  max-width: var(--composer-width);
+  margin: 4px auto 0;
+  color: rgba(255, 255, 255, 0.42);
+  font-size: 10px;
+  font-weight: 400;
+  line-height: 12px;
+  text-align: center;
+  letter-spacing: 0.01em;
+  user-select: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .composer,
+  .emptyGreeting,
+  .nameBadge {
+    transition: none;
+  }
+  .avatar-in,
+  .avatar-out,
+  .nameText-in,
+  .nameText-out {
+    animation-duration: 1ms;
+  }
 }

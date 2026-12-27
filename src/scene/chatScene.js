@@ -1,6 +1,7 @@
 // Отрисовка чата на canvas. Стекло берёт из него фон и преломляет текст и пузыри.
 // Прокрутку делает приложение (scrollY), поэтому canvas и контент всегда синхронны.
 import { ProgressiveBlur } from './progressiveBlur.js'
+import { activeActivity, activityOpacity, callingShimmer } from '../agents.js'
 
 export { ZONE_PX } from './progressiveBlur.js'
 
@@ -100,6 +101,9 @@ export class ChatScene {
     this.hitboxes = []
     this.contentH = 0
     this.icons = {} // {like, copy, share}: Image из public/*.png (могут не загрузиться)
+    this.statusImage = null
+    this.statusImages = {}
+    this.motion = window.matchMedia?.('(prefers-reduced-motion: reduce)')
     this.tintCache = new Map()
     this.blur = new ProgressiveBlur(this.content)
     this.dirty = true
@@ -155,21 +159,64 @@ export class ChatScene {
     }
   }
 
-  // messages: [{id, role:'user', text}] | [{id, role:'agent', words:[{w,t}], liked}]
-  paint({ now, scrollTop, messages, width, height, dpr = 1 }) {
+  drawActivity(cctx, activity, now, x, y) {
+    if (!activity) return 0
+    const elapsed = now - activity.startedAt
+    const opacity = activityOpacity(elapsed, activity.duration, activity.fade, this.motion?.matches)
+    if (!opacity) return 0
+    const size = 17
+    const image = this.statusImages[activity.kind] || (activity.kind === 'calling' ? this.statusImage : null)
+    if (image?.naturalWidth > 0) {
+      const ratio = image.naturalWidth / image.naturalHeight
+      const width = Math.min(size, size * ratio)
+      const height = width / ratio
+      cctx.globalAlpha = opacity * 0.78
+      cctx.drawImage(image, x, y + LH_AGENT / 2 - height / 2, width, height)
+    }
+    const textX = x + size + 6
+    const textWidth = cctx.measureText(activity.text).width
+    const gradient = cctx.createLinearGradient(textX, 0, textX + textWidth, 0)
+    const base = 'rgba(255,255,255,0.43)'
+    const shine = 'rgba(255,255,255,0.78)'
+    gradient.addColorStop(0, base)
+    if (!this.motion?.matches) {
+      const center = -0.3 + callingShimmer(elapsed) * 1.6
+      const left = Math.max(0, center - 0.25)
+      const right = Math.min(1, center + 0.25)
+      if (left < right) {
+        if (left > 0) gradient.addColorStop(left, base)
+        const peak = Math.max(left, Math.min(right, center))
+        if (peak > left && peak < right) gradient.addColorStop(peak, shine)
+        if (right < 1) gradient.addColorStop(right, base)
+      }
+    }
+    gradient.addColorStop(1, base)
+    cctx.globalAlpha = opacity
+    cctx.fillStyle = gradient
+    cctx.fillText(activity.text, textX, y + LH_AGENT / 2)
+    cctx.globalAlpha = 1
+    return opacity
+  }
+
+  // messages: [{id, role:'user', text}] | [{id, role:'agent', words:[{w,t}], liked, calling, activities}]
+  paint({ now, scrollTop, messages, width, height, dpr = 1, topBlurEdge = 0, bottomBlurStart, bottomBlurEnd }) {
     this.resize(width, height, dpr)
     const { content, cctx, scene, sctx } = this
-    const signature = messages.map((m) => m.role === 'user' ? m.text : `${m.words.length}:${m.liked ? 1 : 0}`).join('|')
+    const signature = messages.map((m) => m.role === 'user' ? m.text : `${m.words.length}:${m.liked ? 1 : 0}:${m.calling?.text || ''}:${m.calling?.startedAt || ''}:${m.activities?.map((activity) => `${activity.kind}:${activity.text}:${activity.startedAt}:${activity.duration}`).join(',') || ''}`).join('|')
     const animating = messages.some((m) => {
-      const last = m.role === 'agent' && m.words[m.words.length - 1]
-      return last && now - last.t < FADE_MS
+      if (m.role !== 'agent') return false
+      const last = m.words[m.words.length - 1]
+      return (last && now - last.t < FADE_MS) || Boolean(activeActivity(m, now))
     })
-    if (!this.dirty && width === this.lastWidth && height === this.lastHeight && dpr === this.lastDpr && scrollTop === this.lastScroll && messages === this.lastMessages && signature === this.lastSignature && !animating && !this.wasAnimating) {
+    if (!this.dirty && width === this.lastWidth && height === this.lastHeight && dpr === this.lastDpr && topBlurEdge === this.lastTopBlurEdge && bottomBlurStart === this.lastBottomBlurStart && bottomBlurEnd === this.lastBottomBlurEnd && scrollTop === this.lastScroll && messages === this.lastMessages && signature === this.lastSignature && !animating && !this.wasAnimating) {
       return this.contentH
     }
     this.lastWidth = width
     this.lastHeight = height
     this.lastDpr = dpr
+    this.lastTopBlurEdge = topBlurEdge
+    this.lastBottomBlurStart = bottomBlurStart
+    this.lastBottomBlurEnd = bottomBlurEnd
     this.dirty = false
     this.lastScroll = scrollTop
     this.lastMessages = messages
@@ -212,6 +259,8 @@ export class ChatScene {
         y += bh + GAP
       } else {
         const lines = wrap(cctx, m.words, tw)
+        const activity = activeActivity(m, now)
+        const statusOpacity = this.drawActivity(cctx, activity, now, x0, y)
         lines.forEach((l, i) => {
           const ly = y + LH_AGENT * i + LH_AGENT / 2
           for (const it of l.items) {
@@ -221,7 +270,7 @@ export class ChatScene {
           }
         })
         cctx.globalAlpha = 1
-        y += lines.length * LH_AGENT
+        y += Math.max(lines.length, statusOpacity || ((activity || m.calling || m.activities?.length) && !m.words.length) ? 1 : 0) * LH_AGENT
 
         if (m.words.length) {
           y += 8
@@ -243,7 +292,7 @@ export class ChatScene {
     sctx.setTransform(1, 0, 0, 1, 0, 0)
     sctx.globalAlpha = 1
     sctx.drawImage(content, 0, 0)
-    this.blur.apply(sctx, dpr)
+    this.blur.apply(sctx, dpr, { topEdge: topBlurEdge, bottomStart: bottomBlurStart, bottomEnd: bottomBlurEnd })
     scene.sceneVersion++
 
     return this.contentH
