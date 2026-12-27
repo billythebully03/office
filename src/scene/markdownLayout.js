@@ -117,10 +117,19 @@ export function layoutTable(ctx, block, width, counter = { value: 0 }) {
   const columns = block.header.length
   const available = Math.max(1, width)
   const headers = block.header.map((cell) => cell.runs.map((run) => run.text).join('').toLowerCase())
-  const dayMinimum = Math.max(118, Math.ceil(measure(ctx, 'Воскресенье', { size: 14 }) + TABLE_PADDING * 2))
-  const timeMinimum = Math.max(112, Math.ceil(measure(ctx, '00:00–00:00', { size: 14 }) + TABLE_PADDING * 2))
-  const minimum = headers.map((header) => /день.*время|дата.*время/u.test(header) ? 145 : /день|дата|date|day/u.test(header) ? dayMinimum : /время|час|time/u.test(header) ? timeMinimum : /занят|событ|предмет|описан|event|subject/u.test(header) ? 180 : 100)
-  const caps = headers.map((header) => /день.*время|дата.*время/u.test(header) ? 205 : /день|дата|date|day/u.test(header) ? 165 : /время|час|time/u.test(header) ? 125 : /занят|событ|предмет|описан|event|subject/u.test(header) ? 340 : 280)
+  const dayMinimum = Math.max(124, Math.ceil(measure(ctx, 'Воскресенье', { size: 14 }) + TABLE_PADDING * 2))
+  const timeMinimum = Math.max(124, Math.ceil(measure(ctx, '00:00–00:00', { size: 14 }) + TABLE_PADDING * 2))
+  const minimum = headers.map((header, index) => {
+    if (/день.*время|дата.*время/u.test(header)) return 160
+    if (/день|дата|date|day/u.test(header)) return dayMinimum
+    if (/время|час|time/u.test(header)) return timeMinimum
+    if (/занят|событ|предмет|описан|event|subject/u.test(header)) return 200
+    if (/примеч|репет|преподав|формат|дорог|note/u.test(header)) return 145
+    const cells = [block.header[index], ...block.rows.map((row) => row[index])]
+    const longest = Math.max(0, ...cells.flatMap((cell) => (cell?.runs || []).flatMap((run) => (run.text.match(/\S+/gu) || []).map((word) => measure(ctx, word, { ...run, size: 14, bold: cell === block.header[index] || run.bold })))))
+    return Math.max(110, Math.ceil(longest + TABLE_PADDING * 2))
+  })
+  const caps = headers.map((header) => /день.*время|дата.*время/u.test(header) ? 205 : /день|дата|date|day/u.test(header) ? 165 : /время|час|time/u.test(header) ? 125 : /занят|событ|предмет|описан|event|subject/u.test(header) ? 340 : /примеч|репет|преподав|формат|дорог|note/u.test(header) ? 260 : 280)
   const preferred = Array.from({ length: columns }, (_, index) => {
     const cells = [block.header[index], ...block.rows.map((row) => row[index])]
     const natural = Math.max(minimum[index], ...cells.map((cell) => cell.runs.reduce((sum, run) => sum + measure(ctx, run.text, { ...run, size: 14, bold: cell === block.header[index] || run.bold }), 0) + TABLE_PADDING * 2))

@@ -1,6 +1,6 @@
-import { authStatus, login, sameOrigin } from '../server/auth.js'
+import { sameOrigin, sessionOwner } from '../server/auth.js'
 import { handleOffice } from '../server/office.js'
-import { persistent } from '../server/store.js'
+import { getStore } from '../server/store.js'
 
 async function readBody(req) {
   if (req.body && typeof req.body === 'object') return req.body
@@ -17,19 +17,12 @@ export default async function handler(req, res) {
   if (req.method === 'OPTIONS') { res.statusCode = 204; return res.end() }
   if (!['GET', 'POST'].includes(req.method)) return json(res, 405, { error: 'Метод не поддерживается.' })
   if (req.method === 'POST' && !sameOrigin(req)) return json(res, 403, { error: 'Запрос с другого сайта запрещён.' })
-  const auth = authStatus(req)
+  const owner = sessionOwner(req, res)
+  const store = getStore(process.env, owner)
   try {
-    if (req.method === 'GET') return json(res, 200, { ...auth, ...await handleOffice({ action: 'status' }) })
+    if (req.method === 'GET') return json(res, 200, { public: true, ...await handleOffice({ action: 'status' }, process.env, store) })
     const body = await readBody(req)
-    if (body.action === 'login') {
-      const result = login(req, res, body.token)
-      if (result.limited) return json(res, 429, { error: 'Слишком много попыток. Подожди минуту.' })
-      if (!result.ok) return json(res, 401, { error: 'Неверный код доступа.' })
-      return json(res, 200, { authenticated: true })
-    }
-    if (!auth.authenticated) return json(res, auth.missing ? 503 : 401, { error: auth.missing ? 'Для запуска на Vercel задай OFFICE_ACCESS_TOKEN.' : 'Введи код доступа.', auth: true, setup: auth.missing })
-    if (process.env.VERCEL_ENV === 'production' && !persistent(process.env)) return json(res, 503, { error: 'Добавь SUPABASE_URL и SUPABASE_SECRET_KEY в Vercel: личные данные должны сохраняться.', setup: true })
-    const result = await handleOffice(body)
+    const result = await handleOffice(body, process.env, store)
     return json(res, 200, result)
-  } catch (error) { return json(res, error.status || 503, { error: error.message || 'Офис пока недоступен. Попробуй ещё раз.' }) }
+  } catch (error) { if (!error.status) console.error('Office request failed'); return json(res, error.status || 503, { error: error.status && error.status < 500 ? error.message : 'Офис сейчас не отвечает. Попробуй ещё раз чуть позже.' }) }
 }

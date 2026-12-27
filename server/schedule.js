@@ -11,9 +11,11 @@ export const DAY_WORDS = {
 const DAY_SOURCE = 'понедельник(?:а|у)?|вторник(?:а|у)?|сред[ау]|среды|четверг(?:а|у)?|пятниц[ау]|пятницы|суббот[ау]|субботы|воскресень[ея]|воскресенью|пн|вт|ср|чт|пт|сб|вс'
 const DAY_RE = new RegExp(`(?<![\\p{L}\\p{N}])(?:${DAY_SOURCE})(?![\\p{L}\\p{N}])`, 'giu')
 const SUBJECTS = [
-  { pattern: /английск(?:ий|ого|ому|ом)?(?:\s+язык)?/iu, title: 'Английский', key: 'english' },
+  { pattern: /английск(?:ий|ого|ому|ом)?\s+язык/iu, title: 'Английский язык', key: 'english' },
+  { pattern: /английск(?:ий|ого|ому|ом)?/iu, title: 'Английский', key: 'english' },
   { pattern: /математик[аиуеы]?/iu, title: 'Математика', key: 'math' },
-  { pattern: /русск(?:ий|ого|ому|ом)?(?:\s+язык)?/iu, title: 'Русский', key: 'russian' },
+  { pattern: /русск(?:ий|ого|ому|ом)?\s+язык/iu, title: 'Русский язык', key: 'russian' },
+  { pattern: /русск(?:ий|ого|ому|ом)?/iu, title: 'Русский', key: 'russian' },
   { pattern: /физик[аиуеы]?/iu, title: 'Физика', key: 'physics' },
   { pattern: /хими[яиюе]/iu, title: 'Химия', key: 'chemistry' },
   { pattern: /биологи[яиюе]/iu, title: 'Биология', key: 'biology' },
@@ -25,6 +27,12 @@ const SUBJECTS = [
   { pattern: /алгебр[аыеу]/iu, title: 'Алгебра', key: 'algebra' },
   { pattern: /обществознани[еяю]/iu, title: 'Обществознание', key: 'social' },
   { pattern: /программировани[еяю]/iu, title: 'Программирование', key: 'programming' },
+  { pattern: /инженерн(?:ая|ой|ую)\s+график[аиу]/iu, title: 'Инженерная графика', key: 'engineering-drawing' },
+  { pattern: /физкультур[аыеу]|физра/iu, title: 'Физкультура', key: 'pe' },
+  { pattern: /черчени[еяю]/iu, title: 'Черчение', key: 'drawing' },
+  { pattern: /экономик[аиуеы]?/iu, title: 'Экономика', key: 'economics' },
+  { pattern: /астрономи[яиюе]/iu, title: 'Астрономия', key: 'astronomy' },
+  { pattern: /технологи[яиюе]/iu, title: 'Технология', key: 'technology' },
   { pattern: /тренировк[аиуеы]?/iu, title: 'Тренировка', key: 'training' },
   { pattern: /перерыв|обед|завтрак|ужин/iu, title: 'Перерыв', key: 'break' },
   { pattern: /встреч[аиу]/iu, title: 'Встреча', key: 'meeting', generic: true },
@@ -37,7 +45,7 @@ function fold(value) { return String(value || '').toLowerCase().replace(/ё/g, '
 function cap(value) { return value ? value.charAt(0).toUpperCase() + value.slice(1) : '' }
 
 function prepare(text) {
-  return String(text || '')
+  return String(text || '').replace(/\r\n?/gu, '\n').replace(/[•·‧▪●]/gu, ' • ')
     .replace(/вэтот/giu, 'в этот').replace(/надорогу/giu, 'на дорогу').replace(/уменя/giu, 'у меня').replace(/ноуже/giu, 'но уже')
     .replace(/ввоскресен/giu, 'в воскресен').replace(/вчетверг/giu, 'в четверг')
     .replace(/(у\s*меня)(?=(?:математ|физик|русск|англ))/giu, '$1 ')
@@ -46,7 +54,7 @@ function prepare(text) {
     .replace(/(?<![\p{L}])(?:с|до)(?=\d)/giu, '$& ')
     .replace(/\)(?=[\p{L}])/gu, ') ')
     .replace(/[,;](?=[\p{L}])/gu, '$& ')
-    .replace(/\s+/gu, ' ').trim()
+    .replace(/[ \t]+/gu, ' ').replace(/\s*\n\s*/gu, '\n').trim()
 }
 
 function insideParentheses(text, index) {
@@ -88,10 +96,12 @@ function dayGroups(text) {
 
 function boundaries(text) {
   const values = []
-  for (const match of text.matchAll(/[;,.]|\s+(?:ещ[её]|также|потом|а|и)\s+(?=(?:(?:с|в|во|по)\s*)?\d|(?:английск|математик|русск|физик|хими|биологи|географ|истори|литератур|информатик|геометри|алгебр|обществознани|программирован|трениров|встреч|занят|урок))/giu)) {
+  for (const match of text.matchAll(/[;,.•\n]|\s+(?:ещ[её]|также|потом|а|и)\s+(?=(?:(?:с|в|во|по)\s*)?\d|(?:английск|математик|русск|физик|хими|биологи|географ|истори|литератур|информатик|геометри|алгебр|обществознани|программирован|инженерн|физкультур|черчен|экономик|астроном|технолог|трениров|встреч|занят|урок))/giu)) {
     if (insideParentheses(text, match.index)) continue
     if (match[0] === '.' && /\d/.test(text[match.index - 1] || '') && /\d/.test(text[match.index + 1] || '')) continue
-    values.push({ index: match.index, end: match.index + match[0].length })
+    const tail = text.slice(match.index + match[0].length).trimStart()
+    const hard = /[;•\n]/u.test(match[0]) || /(?:ещ[её]|также|потом|а|и)/iu.test(match[0]) || /[,\.]/u.test(match[0]) && /^(?:(?:с|в|во|по)\s*)?\d|^(?:ещ[её]|также|потом|английск|математик|русск|физик|хими|биологи|географ|истори|литератур|информатик|геометри|алгебр|обществознани|программирован|инженерн|физкультур|черчен|экономик|астроном|технолог|трениров|встреч|занят|урок)/iu.test(tail)
+    values.push({ index: match.index, end: match.index + match[0].length, hard })
   }
   return values
 }
@@ -129,12 +139,13 @@ function rangeTimes(startRaw, endRaw) {
   return { start: format(start), end: format(end) }
 }
 
-function subjectIn(text) {
+function subjectIn(text, preference = 'first') {
+  const matches = []
   for (const subject of SUBJECTS) {
-    const match = text.match(subject.pattern)
-    if (match) return { ...subject, index: match.index }
+    for (const match of text.matchAll(new RegExp(subject.pattern.source, 'giu'))) matches.push({ ...subject, index: match.index, length: match[0].length })
   }
-  return null
+  if (!matches.length) return null
+  return matches.sort((a, b) => preference === 'last' ? b.index - a.index || b.length - a.length : a.index - b.index || b.length - a.length)[0]
 }
 
 function tutorIn(text) {
@@ -151,15 +162,15 @@ function tutorIn(text) {
 function genericTitle(text) {
   let value = text.replace(/\([^)]*\)/gu, '').replace(/^(?:\s*(?:у меня|ещ[её]|также|потом|в этот день|в|во|на|по|с|а|и|но уже|тот же|та же|то же)(?=\s|$)\s*)+/iu, '')
   value = value.replace(/(?:закладываем|время на дорогу|дорог[ауы]|туда|сюда|домой|заочн|онлайн|ехать не надо).*$/iu, '')
-  value = value.replace(/^[\s:—–,.-]+|[\s:—–,.-]+$/gu, '').replace(/\s+(?:но уже|и|а|с|по)$/iu, '').trim()
+  value = value.replace(/^[\s:—–,.(•-]+|[\s:—–,.)•-]+$/gu, '').replace(/\s+(?:но уже|и|а|с|по)$/iu, '').trim()
   if (!value || /^(?:у меня|в этот день|тот же|то же|так же|доп|занятие|урок)$/iu.test(value)) return ''
   return cap(value.slice(0, 65))
 }
 
 function titleFor(before, after) {
-  const left = subjectIn(before); const right = subjectIn(after)
-  const subject = left || right
-  const clause = left ? before : right ? after : ''
+  const left = subjectIn(before, 'last'); const right = subjectIn(after)
+  const subject = left && !left.generic ? left : right || left
+  const clause = subject === left ? before : right ? after : ''
   const tutor = tutorIn(clause) || tutorIn(before) || tutorIn(after)
   const extra = /(?:^|[^\p{L}])доп(?:олнительн\w*)?(?:\.|(?=[^\p{L}]|$))/iu.test(`${before} ${after}`)
   const sameSubject = /(?:тот же|та же|то же|тот самый|та самая)/iu.test(`${before} ${after}`)
@@ -218,13 +229,24 @@ export function analyzeSchedule(text) {
       continue
     }
     const separators = boundaries(group.body)
+    let timeFirst = false
     ranges.forEach((range, index) => {
       const times = rangeTimes(range[1], range[2]); if (!times) return
       const previous = separators.filter((separator) => separator.end <= range.index).at(-1)
       const next = separators.find((separator) => separator.index >= range.index + range[0].length)
-      const before = group.body.slice(previous?.end ?? 0, range.index).trim()
-      const after = group.body.slice(range.index + range[0].length, next?.index ?? group.body.length).trim()
-      const noteEnd = ranges[index + 1]?.index ?? group.body.length
+      let before = group.body.slice(previous?.end ?? 0, range.index).trim()
+      let after = group.body.slice(range.index + range[0].length, next?.index ?? group.body.length).trim()
+      if (!before && !timeFirst && previous && /[•;\n]/u.test(group.body.slice(previous.index, previous.end))) {
+        const prior = separators[separators.indexOf(previous) - 1]
+        const candidate = group.body.slice(prior?.end ?? 0, previous.index).trim()
+        if (candidate && !new RegExp(RANGE_RE.source, 'iu').test(candidate) && (subjectIn(candidate) || genericTitle(candidate))) before = candidate
+      }
+      if (!after && !before && next && /[•;\n]/u.test(group.body.slice(next.index, next.end))) {
+        const following = separators[separators.indexOf(next) + 1]
+        const candidate = group.body.slice(next.end, following?.index ?? group.body.length).trim()
+        if (candidate && !new RegExp(RANGE_RE.source, 'iu').test(candidate) && (subjectIn(candidate) || genericTitle(candidate))) { after = candidate; if (index === 0) timeFirst = true }
+      }
+      const noteEnd = separators.find((separator) => separator.hard && separator.index >= range.index + range[0].length)?.index ?? ranges[index + 1]?.index ?? group.body.length
       const note = group.body.slice(range.index + range[0].length, noteEnd)
       const parsed = titleFor(before, after)
       const travel = travelIn(note) || travelIn(before)

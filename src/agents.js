@@ -9,6 +9,29 @@ export const AGENTS = [
 ]
 
 export const ALL_AGENTS = [BILL, ...AGENTS]
+
+export function agentTeam(values = []) {
+  const team = []
+  for (const value of values) {
+    const agent = typeof value === 'string' ? ALL_AGENTS.find((item) => item.id === value) : value && ALL_AGENTS.find((item) => item.id === value.id)
+    if (agent && !team.some((item) => item.id === agent.id)) team.push(agent)
+  }
+  return team.length ? team : [BILL]
+}
+
+export function teamLabel(values = []) {
+  const team = agentTeam(values)
+  if (team.length === 1) return team[0].name
+  if (team.length === 2) return `${team[0].name} и ${team[1].name}`
+  return `${team[0].name}, ${team[1].name} и ${team.length - 2} др.`
+}
+
+export function teamStatus(values = [], schedule = false) {
+  const team = agentTeam(values)
+  if (team.length > 1) return schedule ? `${teamLabel(team)} разбирают расписание…` : `${teamLabel(team)} уже в деле…`
+  return ({ bill: 'Думаю…', todd: 'Тод смотрит календарь…', patrick: 'Патрик разбирает расписание…', josy: 'Джози вспоминает детали…', ralph: 'Ральф проверяет информацию…' })[team[0].id] || 'Думаю…'
+}
+
 export const ACCENT_COLOR = '#ffffff'
 export const USER_BUBBLE_COLOR = '#2c2c2e'
 
@@ -68,7 +91,7 @@ export function callingOpacity(elapsed, reduced = false) {
 export function activeActivity(message, now) {
   if (message?.calling) {
     const elapsed = now - message.calling.startedAt
-    if (elapsed >= 0 && elapsed < CALL_DURATION_MS) return { ...message.calling, kind: 'calling', image: message.calling.image || BILL.image, duration: CALL_DURATION_MS, fade: CALL_FADE_MS }
+    if (elapsed >= 0 && (message.calling.persistent || elapsed < CALL_DURATION_MS)) return { ...message.calling, kind: 'calling', image: message.calling.image || BILL.image, duration: message.calling.persistent ? Infinity : CALL_DURATION_MS, fade: CALL_FADE_MS }
   }
   return message?.activities?.find((activity) => now >= activity.startedAt && now < activity.startedAt + activity.duration) || null
 }

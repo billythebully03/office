@@ -107,7 +107,8 @@ export function malformedScheduleEvent(event) {
   if (event?.source !== 'schedule' || typeof event.title !== 'string') return false
   const title = event.title.toLowerCase().replace(/ё/g, 'е')
   const days = title.match(/понедельник|вторник|сред|четверг|пятниц|суббот|воскресен/gu) || []
-  return title.length > 85 && (days.length > 1 && /(?:закладываем|дорог|расписан|в\s*(?:понедельник|вторник|сред|четверг|пятниц|суббот|воскресен))/.test(title) || /закладываем|расписан/.test(title) && days.length > 0)
+  const ranges = title.match(/\d{1,2}:\d{2}\s*[–—-]\s*\d{1,2}:\d{2}/gu) || []
+  return ranges.length > 1 && /[•·;]|\)\s*[,;]?\s*\p{L}/u.test(title) || title.length > 85 && (days.length > 1 && /(?:закладываем|дорог|расписан|в\s*(?:понедельник|вторник|сред|четверг|пятниц|суббот|воскресен))/.test(title) || /закладываем|расписан/.test(title) && days.length > 0)
 }
 
 export function expandedEvents(events = [], from, to = from, exceptions = []) {
@@ -153,23 +154,47 @@ export function weekRange(today = localDate()) {
   return { from: monday, to: dateShift(monday, 6) }
 }
 
-const tableTitle = (value) => String(value || '—').replace(/\|/g, '/').replace(/\s+/g, ' ').trim()
+const tableTitle = (value) => String(value || '—').replace(/\s+/g, ' ').replace(/\|/g, '\\|').trim()
+
+function eventDetails(event) {
+  let title = String(event?.title || 'Занятие').trim(); const details = []
+  if (event?.note) details.push(String(event.note).trim())
+  if (title.includes(' · ')) { const parts = title.split(/\s+·\s+/u); title = parts.shift(); details.push(...parts) }
+  const parenthetical = title.match(/\s*\(([^()]{1,90})\)\s*$/u)
+  if (parenthetical && !/^(?:\d{1,2}:\d{2}|\d{1,2}\s*(?:час|мин))/u.test(parenthetical[1])) { title = title.slice(0, parenthetical.index).trim(); details.unshift(parenthetical[1]) }
+  return { title: title || 'Занятие', note: [...new Set(details.filter(Boolean))].join(' · ') }
+}
+
+function markdownTable(headers, rows) {
+  if (!rows.length) return ''
+  return [`| ${headers.join(' | ')} |`, `| ${headers.map(() => '---').join(' | ')} |`, ...rows.map((row) => `| ${row.map(tableTitle).join(' | ')} |`)].join('\n')
+}
 
 export function calendarTable(events, from, to, freeDays = []) {
-  const rows = []; const single = from === to
+  const rows = []; const single = from === to; let notes = false
   for (let date = from; date <= to; date = dateShift(date, 1)) {
     const day = expandedEvents(events, date, date)
-    for (const event of day) rows.push(single ? `| ${event.start}–${event.end} | ${tableTitle(event.title)} |` : `| ${DAY_NAMES[weekday(date)]}, ${humanDate(date)} | ${event.start}–${event.end} | ${tableTitle(event.title)} |`)
-    if (!single && !day.length && freeDays.includes(weekday(date))) rows.push(`| ${DAY_NAMES[weekday(date)]}, ${humanDate(date)} | — | Свободно |`)
+    for (const event of day) { const detail = eventDetails(event); if (detail.note) notes = true; rows.push({ single, day: `${DAY_NAMES[weekday(date)]}, ${humanDate(date)}`, time: `${event.start}–${event.end}`, ...detail }) }
+    if (!single && !day.length && freeDays.includes(weekday(date))) rows.push({ single, day: `${DAY_NAMES[weekday(date)]}, ${humanDate(date)}`, time: '—', title: 'Свободно', note: '' })
   }
-  return rows.length ? (single ? ['| Время | Занятия и события |', '| --- | --- |', ...rows] : ['| День | Время | Занятия и события |', '| --- | --- | --- |', ...rows]).join('\n') : ''
+  const headers = [...(single ? [] : ['День']), 'Время', 'Занятия и события', ...(notes ? ['Примечание'] : [])]
+  return markdownTable(headers, rows.map((row) => [...(single ? [] : [row.day]), row.time, row.title, ...(notes ? [row.note] : [])]))
+}
+
+export function scheduleHeading(events, freeDays = []) {
+  const days = [...new Set([...events.map((event) => event.weekday), ...freeDays].filter((day) => Number.isInteger(day) && DAY_NAMES[day]))]
+  return days.length === 1 ? `## ${DAY_NAMES[days[0]]}` : ''
 }
 
 export function scheduleTable(events, freeDays = []) {
-  const entries = events.map((event) => ({ day: event.weekday ?? 7, time: event.start, row: `| ${DAY_NAMES[event.weekday] || event.date || '—'}, ${event.start}–${event.end} | ${tableTitle(event.title)} |` }))
-  for (const day of new Set(freeDays)) if (!events.some((event) => event.weekday === day)) entries.push({ day, time: '', row: `| ${DAY_NAMES[day]} | Свободно |` })
-  const rows = entries.sort((a, b) => a.day - b.day || a.time.localeCompare(b.time)).map((entry) => entry.row)
-  return rows.length ? ['| День и время | Занятие |', '| --- | --- |', ...rows].join('\n') : ''
+  const days = [...new Set([...events.map((event) => event.weekday), ...freeDays].filter((day) => Number.isInteger(day) && DAY_NAMES[day]))]
+  const single = days.length === 1 && events.every((event) => event.weekday === days[0])
+  const entries = events.map((event) => ({ day: event.weekday ?? 7, time: event.start, end: event.end, dayLabel: DAY_NAMES[event.weekday] || event.date || '—', ...eventDetails(event) }))
+  for (const day of new Set(freeDays)) if (!events.some((event) => event.weekday === day)) entries.push({ day, time: '', end: '', dayLabel: DAY_NAMES[day], title: 'Свободно', note: '' })
+  const notes = entries.some((entry) => entry.note)
+  const headers = [...(single ? [] : ['День']), 'Время', 'Занятие', ...(notes ? ['Примечание'] : [])]
+  const rows = entries.sort((a, b) => a.day - b.day || a.time.localeCompare(b.time)).map((entry) => [...(single ? [] : [entry.dayLabel]), entry.time ? `${entry.time}–${entry.end || '—'}` : '—', entry.title, ...(notes ? [entry.note] : [])])
+  return markdownTable(headers, rows)
 }
 
 export function analyzeScheduleText(text) {
