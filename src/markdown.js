@@ -1,6 +1,5 @@
-// Локальный Markdown: **жирный**, //курсив//, # заголовки, pipe-таблицы и [file:id].
+// Локальный Markdown: **жирный**, //курсив//, # заголовки и pipe-таблицы.
 // parseMarkdown возвращает блоки, которые можно менять независимо от рендерера.
-import { resolveWorkspaceFile } from './workspace.js'
 
 const MARKERS = new Set(['*', '/', '|', '\\'])
 
@@ -97,20 +96,8 @@ function tableAt(lines, start) {
   }
 }
 
-export function fileAt(line) {
-  const match = String(line).trim().match(/^(?:!?\[file:([^\]]+)\]|\{\{file:([^}]+)\}\})$/i)
-  if (!match) return null
-  const parts = (match[1] || match[2]).split('|').map((part) => part.trim())
-  const id = parts.shift()
-  if (!id) return null
-  const block = { type: 'file', id }
-  if (parts[0]) block.name = parts[0]
-  if (parts[1]) block.extension = parts[1].replace(/^\./, '')
-  return block
-}
-
-function unfinishedFile(line) {
-  return /^\s*(?:!?\[file:|\{\{file:)/i.test(line) && !line.includes(']') && !line.includes('}')
+function legacyFileMarker(line) {
+  return /^\s*(?:!?\[file:|\{\{file:)/i.test(line)
 }
 
 function commentAt(lines, start) {
@@ -136,10 +123,6 @@ function commentAt(lines, start) {
   return null
 }
 
-function fileText(block, files) {
-  return resolveWorkspaceFile(block, files)?.name || block.name || block.id
-}
-
 export function parseMarkdown(value = '', { comments = false } = {}) {
   const lines = String(value).replace(/\r\n?/g, '\n').split('\n')
   const blocks = []
@@ -154,9 +137,7 @@ export function parseMarkdown(value = '', { comments = false } = {}) {
   for (let index = 0; index < lines.length;) {
     const line = lines[index]
     if (!line.trim()) { flush(); index++; continue }
-    const file = fileAt(line)
-    if (file) { flush(); blocks.push(file); index++; continue }
-    if (unfinishedFile(line)) { flush(); index++; continue }
+    if (legacyFileMarker(line)) { flush(); index++; continue }
     if (comments) {
       const comment = commentAt(lines, index)
       if (comment) { flush(); blocks.push(comment.block); index = comment.end; continue }
@@ -177,19 +158,17 @@ export function parseMarkdown(value = '', { comments = false } = {}) {
   return blocks
 }
 
-export function markdownText(value = '', files = {}) {
+export function markdownText(value = '') {
   const blocks = typeof value === 'string' ? parseMarkdown(value) : value
   return blocks.map((block) => {
-    if (block.type === 'file') return fileText(block, files)
     if (block.type === 'table') return [block.header, ...block.rows].map((row) => row.map((cell) => cell.runs.map((run) => run.text).join('')).join(' | ')).join('\n')
     return block.runs.map((run) => run.text).join('')
   }).join('\n\n')
 }
 
-export function markdownWords(value = '', files = {}) {
+export function markdownWords(value = '') {
   const blocks = typeof value === 'string' ? parseMarkdown(value) : value
   return blocks.flatMap((block) => {
-    if (block.type === 'file') return fileText(block, files).match(/\S+/gu) || []
     if (block.type === 'table') return [block.header, ...block.rows].flatMap((row) => row.flatMap((cell) => (cell.runs.map((run) => run.text).join('').match(/\S+/gu) || [])))
     return block.runs.map((run) => run.text).join('').match(/\S+/gu) || []
   })
@@ -216,12 +195,7 @@ export function streamMarkdown(value = '', wordsPerTick = 2) {
   let pending = ''
   const flush = () => { if (pending) chunks.push(...splitWords(pending, wordsPerTick)); pending = '' }
   for (let index = 0; index < lines.length;) {
-    if (fileAt(lines[index])) {
-      flush()
-      chunks.push(lines[index] + (index < lines.length - 1 ? '\n' : ''))
-      index++
-      continue
-    }
+    if (legacyFileMarker(lines[index])) { flush(); index++; continue }
     const table = tableAt(lines, index)
     if (table) {
       flush()

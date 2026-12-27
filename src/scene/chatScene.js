@@ -6,9 +6,9 @@ import { findMentions } from '../mentions.js'
 import { parseInline, parseMarkdown } from '../markdown.js'
 import { formatResponseTime } from '../responseTime.js'
 import { formatUsage } from '../usage.js'
-import { resolveWorkspaceFile } from '../workspace.js'
 import { fontFor, isStripedTableRow, layoutInline, layoutTable, TABLE_LINE_HEIGHT, TABLE_PADDING } from './markdownLayout.js'
 import { syncSelectableText } from './selectableText.js'
+import { formHeight } from '../plannerUi.js'
 
 export { ZONE_PX } from './progressiveBlur.js'
 
@@ -23,7 +23,6 @@ const TABLE_BORDER = '#45454c'
 const TABLE_STRIPE = 'rgba(0,0,0,0.13)'
 const TABLE_TEXT = '#d8d8dd'
 const TABLE_HEADER_TEXT = '#ededf0'
-const FILE_HEIGHT = 68
 const LH_USER = 22.4
 const LH_AGENT = 24
 const GAP = 18
@@ -180,8 +179,8 @@ export class ChatScene {
     this.statusImage = null
     this.statusImages = {}
     this.textEntries = []
-    this.fileEntries = []
-    this.fileSignature = '[]'
+    this.formEntries = []
+    this.formSignature = '[]'
     this.motion = window.matchMedia?.('(prefers-reduced-motion: reduce)')
     this.tintCache = new Map()
     this.blur = new ProgressiveBlur(this.content)
@@ -297,7 +296,7 @@ export class ChatScene {
   paint({ now, scrollTop, messages, width, height, dpr = 1, topBlurEdge = 0, bottomBlurStart, bottomBlurEnd, usageVisible = false, dim = false }) {
     this.resize(width, height, dpr)
     const { content, cctx, scene, sctx } = this
-    const signature = `${usageVisible ? 1 : 0}:${dim ? 1 : 0}:` + messages.map((m) => m.role === 'user' ? `${m.text}` : `${m.markdown || ''}:${m.words.length}:${m.liked ? 1 : 0}:${m.durationMs ?? ''}:${m.usage?.tokens ?? ''}:${m.usage?.requests ?? ''}:${m.calling?.text || ''}:${m.calling?.startedAt || ''}:${m.activities?.map((activity) => `${activity.kind}:${activity.text}:${activity.image}:${activity.startedAt}:${activity.duration}`).join(',') || ''}:${JSON.stringify(m.files || {})}`).join('|')
+    const signature = `${usageVisible ? 1 : 0}:${dim ? 1 : 0}:` + messages.map((m) => m.role === 'user' ? `${m.text}` : `${m.markdown || ''}:${m.words.length}:${m.liked ? 1 : 0}:${m.durationMs ?? ''}:${m.usage?.tokens ?? ''}:${m.usage?.requests ?? ''}:${m.calling?.text || ''}:${m.calling?.startedAt || ''}:${m.activities?.map((activity) => `${activity.kind}:${activity.text}:${activity.image}:${activity.startedAt}:${activity.duration}`).join(',') || ''}:${JSON.stringify(m.form || null)}`).join('|')
     const animating = messages.some((m) => {
       if (m.role === 'user') return false
       const last = m.words[m.words.length - 1]
@@ -334,7 +333,7 @@ export class ChatScene {
     let y = PAD_TOP
     this.hitboxes = []
     this.textEntries = []
-    this.fileEntries = []
+    this.formEntries = []
 
     for (const m of messages) {
       if (m.role === 'user') {
@@ -359,15 +358,7 @@ export class ChatScene {
         const counter = { value: 0 }
         let blockIndex = 0
         for (const block of blocks) {
-          if (block.type === 'file') {
-            const file = resolveWorkspaceFile(block, m.files)
-            if (file) {
-              if (blockIndex) y += 10
-              counter.value += (file.name.match(/\S+/gu) || []).length
-              this.fileEntries.push({ id: `${m.id}-file-${blockIndex}`, messageId: m.id, file, x: x0, y, width: tw, height: FILE_HEIGHT })
-              y += FILE_HEIGHT
-            }
-          } else if (block.type === 'table') {
+          if (block.type === 'table') {
             if (blockIndex) y += 10
             const firstWord = counter.value
             const table = layoutTable(cctx, block, tw, counter)
@@ -389,7 +380,13 @@ export class ChatScene {
         }
         if (!blocks.length && (statusOpacity || activity || m.calling || m.activities?.length)) y += LH_AGENT
 
-        if (m.words.length) {
+        if (m.form) {
+          const height = formHeight(m.form, tw)
+          y += 12
+          this.formEntries.push({ id: `${m.id}-form`, messageId: m.id, form: m.form, x: x0, y, width: tw, height })
+          y += height
+        }
+        if (m.words.length && m.showActions !== false) {
           y += 8
           ;['like', 'copy', 'share'].forEach((kind, idx) => {
             const bx = x0 + idx * (ACTION + ACTION_GAP)
@@ -427,7 +424,7 @@ export class ChatScene {
     }
 
     this.contentH = y + PAD_BOTTOM
-    this.fileSignature = JSON.stringify(this.fileEntries)
+    this.formSignature = JSON.stringify(this.formEntries)
 
     // В центре остаётся исходная чёткость; к краям Gaussian blur нарастает непрерывно.
     sctx.setTransform(1, 0, 0, 1, 0, 0)

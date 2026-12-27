@@ -1,25 +1,24 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ArrowUp } from 'lucide-react'
 import { LiquidGlass } from './glass/LiquidGlass.jsx'
 import { AgentIdentity, GLASS_STYLE } from './AgentIdentity.jsx'
-import { ALL_AGENTS, BILL, CALL_DURATION_MS, CALL_SWITCH_MS, createMockActivities, chooseCall } from './agents.js'
+import { ALL_AGENTS, BILL } from './agents.js'
 import { MentionPicker } from './MentionPicker.jsx'
 import { ToolMenu } from './ToolMenu.jsx'
-import { FileAttachment } from './FileAttachment.jsx'
-import { DocumentWorkspace } from './DocumentWorkspace.jsx'
+import { Landing } from './Landing.jsx'
+import { PlannerForm } from './PlannerForm.jsx'
+import { officeRequest } from './officeApi.js'
+import { scheduleImage } from './scheduleImages.js'
 import { agentForMention, filterMentionAgents, getMentionAtCaret, insertMentionTrigger, insertMessageMention, replaceMention, resolveMentionAgent } from './mentions.js'
 import { markdownText, markdownWords, streamMarkdown } from './markdown.js'
-import { mockReplyFor } from './mockReply.js'
 import { ChatScene } from './scene/chatScene.js'
 import { gestureAxis } from './scene/scrollGesture.js'
-import { DESKTOP_WORKSPACE_QUERY, workspacePanelWidth } from './workspace.js'
 import { BOTTOM_BLUR_GAP, GLASS_MARGIN } from './scene/progressiveBlur.js'
 import { getKeyboardInset, getLayoutViewport, getViewport, pixelRatio } from './scene/viewport.js'
 import { Snowfall } from './seasonal/Snowfall.jsx'
 import { resolveSnowMode } from './seasonal/snow.js'
 
-// Моковый ответ. Позже сюда подключим модель.
-const TICK_MS = 45 // интервал между кусками
+const TICK_MS = 35 // плавное появление текста после ответа модели
 const WORDS_PER_TICK = 2
 const FRICTION = 0.94 // затухание инерции за кадр после свайпа
 const EASE = 0.2 // насколько за кадр лента догоняет цель (колесо даёт шаги по 100 px, это сглаживает их)
@@ -38,19 +37,27 @@ export default function App() {
   const [mention, setMention] = useState(null)
   const [mentionOpen, setMentionOpen] = useState(false)
   const [mentionIndex, setMentionIndex] = useState(0)
-  const [fileEntries, setFileEntries] = useState([])
-  const [workspaceSelection, setWorkspaceSelection] = useState(null)
-  const [workspaceOpen, setWorkspaceOpen] = useState(false)
+  const [started, setStarted] = useState(false)
+  const [starting, setStarting] = useState(false)
+  const [onboarding, setOnboarding] = useState(false)
+  const [formEntries, setFormEntries] = useState([])
+  const [attachments, setAttachments] = useState([])
+  const [access, setAccess] = useState(false)
+  const [accessValue, setAccessValue] = useState('')
+  const [accessError, setAccessError] = useState('')
+  const [notice, setNotice] = useState('')
   const snowOverrideRef = useRef(false)
   const appRef = useRef(null)
   const barRef = useRef(null)
   const inputRef = useRef(null)
   const textLayerRef = useRef(null)
-  const fileLayerRef = useRef(null)
-  const fileSignatureRef = useRef('[]')
-  const workspaceTimerRef = useRef(null)
-  const workspaceTriggerRef = useRef(null)
-  const workspaceActiveRef = useRef(false)
+  const formLayerRef = useRef(null)
+  const formSignatureRef = useRef('[]')
+  const photoRef = useRef(null)
+  const photoAutoRef = useRef(false)
+  const onboardingMessageRef = useRef(null)
+  const startedRef = useRef(false)
+  const busyRef = useRef(false)
   const mentionRef = useRef(null)
   const viewportRef = useRef(null)
   const baseViewportRef = useRef(null)
@@ -64,11 +71,7 @@ export default function App() {
   const paintRef = useRef(null)
   const layerRef = useRef(null)
   const timerRef = useRef(null)
-  const switchTimerRef = useRef(null)
-  const activityTimersRef = useRef([])
-  const replyTimerRef = useRef(null)
   const usageVisibleRef = useRef(false)
-  const responseCountRef = useRef(0)
   // Прокрутка: y — то, что видно; target — куда лента стремится; v — инерция после свайпа.
   // Доводки вниз во время печати нет: лента остаётся там, где её оставил пользователь.
   const S = useRef({
@@ -118,7 +121,6 @@ export default function App() {
       app.style.setProperty('--visual-height', `${visual.height}px`)
       app.style.setProperty('--greeting-top', `${visual.top + Math.max(160, visual.height * 0.47)}px`)
       app.style.setProperty('--keyboard-inset', `${keyboardInset}px`)
-      app.style.setProperty('--workspace-width', `${workspacePanelWidth(stable.width)}px`)
       app.dataset.keyboardOpen = focused && Math.max(keyboardInset, stable.height - visual.height) > 80 ? 'true' : 'false'
       viewportRef.current = { ...stable, visualTop: visual.top, visibleBottom, dpr: pixelRatio(window) }
     }
@@ -164,10 +166,9 @@ export default function App() {
     const paint = (now) => {
       const st = S.current
       const { width: viewportWidth, height: H, dpr, visualTop } = viewportRef.current
-      const desktopWorkspace = workspaceActiveRef.current && window.matchMedia(DESKTOP_WORKSPACE_QUERY).matches
-      const W = desktopWorkspace ? Math.max(1, viewportWidth - workspacePanelWidth(viewportWidth) - 24) : viewportWidth
+      const W = viewportWidth
       const sceneRect = sceneRef.current.getBoundingClientRect()
-      const barRect = barRef.current.getBoundingClientRect()
+      const barRect = barRef.current?.getBoundingClientRect() || { top: H - 86, bottom: H }
       const bottomBlurStart = barRect.top - sceneRect.top - BOTTOM_BLUR_GAP
       const bottomBlurEnd = barRect.bottom - sceneRect.top + GLASS_MARGIN
       const contentH = scene.paint({
@@ -181,13 +182,12 @@ export default function App() {
         bottomBlurStart,
         bottomBlurEnd,
         usageVisible: usageVisibleRef.current,
-        dim: workspaceActiveRef.current && !desktopWorkspace,
       })
       scene.syncText(textLayerRef.current, st.y)
-      if (fileLayerRef.current) fileLayerRef.current.style.transform = `translateY(${-st.y}px)`
-      if (scene.fileSignature !== fileSignatureRef.current) {
-        fileSignatureRef.current = scene.fileSignature
-        setFileEntries(scene.fileEntries)
+      if (formLayerRef.current) formLayerRef.current.style.transform = `translateY(${-st.y}px)`
+      if (scene.formSignature !== formSignatureRef.current) {
+        formSignatureRef.current = scene.formSignature
+        setFormEntries(scene.formEntries)
       }
       return contentH
     }
@@ -230,11 +230,6 @@ export default function App() {
     return () => {
       cancelAnimationFrame(raf)
       clearInterval(timerRef.current)
-      clearTimeout(switchTimerRef.current)
-      activityTimersRef.current.forEach(clearTimeout)
-      activityTimersRef.current = []
-      clearTimeout(replyTimerRef.current)
-      clearTimeout(workspaceTimerRef.current)
       paintRef.current = null
       scene.dispose()
     }
@@ -384,88 +379,139 @@ export default function App() {
     paintRef.current?.(performance.now())
   }
 
-  function openWorkspace(entry, trigger) {
-    clearTimeout(workspaceTimerRef.current)
-    workspaceTriggerRef.current = trigger || document.activeElement
-    workspaceActiveRef.current = true
-    setWorkspaceSelection(entry)
-    setWorkspaceOpen(true)
-    sceneInst.current?.invalidate()
-    if (!window.matchMedia(DESKTOP_WORKSPACE_QUERY).matches) inputRef.current?.blur()
-    setToolsOpen(false)
-    setMentionOpen(false)
-  }
+  function notify(message) { setNotice(message); setTimeout(() => setNotice(''), 4500) }
 
-  const closeWorkspace = useCallback(() => {
-    setWorkspaceOpen(false)
-    clearTimeout(workspaceTimerRef.current)
-    workspaceTimerRef.current = setTimeout(() => {
-      workspaceActiveRef.current = false
-      setWorkspaceSelection(null)
-      sceneInst.current?.invalidate()
-      if (workspaceTriggerRef.current?.isConnected) workspaceTriggerRef.current.focus({ preventScroll: true })
-    }, 340)
-  }, [])
+  function repaint() { sceneInst.current?.invalidate(); paintRef.current?.(performance.now()) }
 
-  function send() {
-    const text = input.trim()
-    if (!text || busy) return
+  function newAgent(message = {}) { return { id: crypto.randomUUID(), role: 'agent', markdown: '', words: [], liked: false, showActions: true, ...message } }
 
-    const requested = resolveMentionAgent(text)
-    const call = chooseCall(Math.random, requested)
-    const startedAt = performance.now()
-    const messageNumber = ++responseCountRef.current
-    const activities = createMockActivities(startedAt + CALL_DURATION_MS, Math.random, call.agent, searchEnabled)
-    const agent = { id: crypto.randomUUID(), role: 'agent', markdown: '', words: [], liked: false, calling: { text: call.text, startedAt }, activities, usage: { tokens: 0, requests: 0 } }
-    const user = { id: crypto.randomUUID(), role: 'user', text }
-    messagesRef.current = [...messagesRef.current, user, agent]
-    S.current.scrollToEnd = true
-    setInput('')
-    setHasMessages(true)
-    setBusy(true)
-    setToolsOpen(false)
-    setMention(null)
-    setMentionOpen(false)
-    setStatusText(call.text)
-    setActiveAgent(BILL)
-    sceneInst.current?.invalidate()
-    paintRef.current?.(startedAt + 1)
-
+  function reveal(agent, text, startedAt, immediate = false) {
     clearInterval(timerRef.current)
-    clearTimeout(switchTimerRef.current)
-    activityTimersRef.current.forEach(clearTimeout)
-    activityTimersRef.current = []
-    clearTimeout(replyTimerRef.current)
-    switchTimerRef.current = setTimeout(() => setActiveAgent(call.agent), CALL_SWITCH_MS)
-    for (const activity of activities) {
-      activityTimersRef.current.push(setTimeout(() => {
-        setStatusText(activity.text)
-        sceneInst.current?.invalidate()
-        paintRef.current?.(Math.max(performance.now(), activity.startedAt + 1))
-      }, activity.startedAt - startedAt))
+    const now = performance.now()
+    if (immediate || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      agent.markdown = text
+      agent.words = markdownWords(text).map((word) => ({ w: word, t: now - 500 }))
+      agent.durationMs = Math.max(0, now - startedAt)
+      setBusy(false); busyRef.current = false
+      repaint(); return
     }
-    const replyDelay = activities.reduce((end, activity) => Math.max(end, activity.startedAt - startedAt + activity.duration), CALL_DURATION_MS)
-    replyTimerRef.current = setTimeout(() => {
-      setStatusText('')
-      const chunks = streamMarkdown(mockReplyFor(messageNumber), WORDS_PER_TICK)
-      let index = 0
-      const write = () => {
-        const t = performance.now()
-        if (index < chunks.length) agent.markdown += chunks[index++]
-        const words = markdownWords(agent.markdown, agent.files)
-        for (let wordIndex = agent.words.length; wordIndex < words.length; wordIndex++) agent.words.push({ w: words[wordIndex], t })
-        if (index >= chunks.length) {
-          agent.durationMs = Math.max(0, performance.now() - startedAt)
-          sceneInst.current?.invalidate()
-          clearInterval(timerRef.current)
-          setBusy(false)
-        }
+    const chunks = streamMarkdown(text, WORDS_PER_TICK)
+    let index = 0
+    const write = () => {
+      const time = performance.now()
+      if (index < chunks.length) agent.markdown += chunks[index++]
+      const words = markdownWords(agent.markdown)
+      for (let wordIndex = agent.words.length; wordIndex < words.length; wordIndex++) agent.words.push({ w: words[wordIndex], t: time })
+      if (index >= chunks.length) {
+        agent.durationMs = Math.max(0, time - startedAt)
+        setBusy(false); busyRef.current = false
+        clearInterval(timerRef.current)
       }
-      write()
-      paintRef.current?.(performance.now())
-      if (index < chunks.length) timerRef.current = setInterval(write, TICK_MS)
-    }, replyDelay)
+      repaint()
+    }
+    agent.markdown = ''; agent.words = []
+    write(); if (index < chunks.length) timerRef.current = setInterval(write, TICK_MS)
   }
+
+  function setResponse(message, response, startedAt, immediate = false) {
+    const agent = ALL_AGENTS.find((entry) => entry.id === response.agent) || BILL
+    setActiveAgent(agent); setStatusText(markdownText(response.text || ''))
+    message.calling = null; message.activities = []; message.form = response.form || null
+    message.usage = response.usage || { tokens: 0, requests: 0 }
+    if (typeof response.onboarding === 'boolean') setOnboarding(response.onboarding)
+    reveal(message, response.text || 'Готово.', startedAt, immediate)
+  }
+
+  async function startOffice() {
+    if (starting || busyRef.current) return
+    setStarting(true); setAccessError('')
+    try {
+      const result = await officeRequest({ action: 'start' })
+      setAccess(false); setStarted(true); startedRef.current = true; setHasMessages(true)
+      const message = newAgent({ showActions: false })
+      onboardingMessageRef.current = message
+      messagesRef.current = [message]
+      setOnboarding(Boolean(result.onboarding))
+      if (result.persistent === false) notify('Демо: данные пока в памяти процесса. Для сохранения подключи Supabase.')
+      setResponse(message, result, performance.now(), true)
+      S.current.scrollToEnd = true
+      repaint()
+    } catch (error) {
+      if (error.setup) notify(error.message)
+      else if (error.auth) setAccess(true)
+      else notify(error.message)
+    } finally { setStarting(false) }
+  }
+
+  async function loginOffice() {
+    if (!accessValue.trim() || starting) return
+    setStarting(true); setAccessError('')
+    try { await officeRequest({ action: 'login', token: accessValue }); setAccessValue(''); setAccess(false); const result = await officeRequest({ action: 'start' }); setStarted(true); startedRef.current = true; setHasMessages(true); const message = newAgent({ showActions: false }); onboardingMessageRef.current = message; messagesRef.current = [message]; setOnboarding(Boolean(result.onboarding)); setResponse(message, result, performance.now(), true); S.current.scrollToEnd = true; repaint() }
+    catch (error) { setAccessError(error.message) }
+    finally { setStarting(false) }
+  }
+
+  function openPhoto(auto = false) { photoAutoRef.current = auto; photoRef.current?.click(); setToolsOpen(false) }
+
+  async function addPhotos(files, auto = false) {
+    if (!files?.length) return
+    try {
+      const images = await Promise.all(Array.from(files).slice(0, 2).map(scheduleImage))
+      if (images.reduce((sum, image) => sum + image.data.length, 0) > 2_000_000) throw new Error('Фото вместе слишком большие. Выбери одно или уменьши их.')
+      if (auto) await send('', images)
+      else setAttachments((previous) => [...previous, ...images].slice(0, 2))
+    } catch (error) { notify(error.message) }
+    if (photoRef.current) photoRef.current.value = ''
+  }
+
+  function expectedAgent(text, images = []) {
+    if (searchEnabled) return ALL_AGENTS.find((agent) => agent.id === 'ralph')
+    if (images.length || onboarding && /расписани|пн|понедельник|вторник|среда|четверг|пятница/i.test(text)) return ALL_AGENTS.find((agent) => agent.id === 'patrick')
+    const requested = resolveMentionAgent(text)
+    if (requested) return requested
+    if (/расписани|календар|встреч|событи|занят|урок|отмен|поставь|покажи/i.test(text)) return ALL_AGENTS.find((agent) => agent.id === 'todd')
+    if (/поиск|найди|поищи|интернет/i.test(text)) return ALL_AGENTS.find((agent) => agent.id === 'ralph')
+    if (/запомни|помни|вспомни/i.test(text)) return ALL_AGENTS.find((agent) => agent.id === 'josy')
+    return BILL
+  }
+
+  async function send(value = input, suppliedImages = attachments, choice = null) {
+    const text = typeof value === 'string' ? value.trim() : ''
+    const images = suppliedImages || []
+    if ((!text && !images.length && !choice) || busyRef.current) return
+    const startedAt = performance.now(); const selected = expectedAgent(text, images)
+    const previous = onboardingMessageRef.current
+    const proposal = messagesRef.current.slice().reverse().find((item) => item.role === 'agent' && item.form?.kind === 'proposal')
+    const updateProposal = proposal && (Boolean(choice) || /^(да|нет|ок|окей|подходит|другое время|отмена|передумал|передумала)/iu.test(text))
+    const update = (onboarding && previous && (Boolean(choice) || Boolean(text) || Boolean(images.length))) || Boolean(updateProposal)
+    const message = update ? (updateProposal ? proposal : previous) : newAgent({ showActions: true })
+    if (!update) {
+      if (text || images.length) messagesRef.current = [...messagesRef.current, { id: crypto.randomUUID(), role: 'user', text: text || 'Фото расписания' }]
+      messagesRef.current = [...messagesRef.current, message]
+    } else { message.form = null; message.markdown = ''; message.words = [] }
+    message.calling = { text: selected.id === 'bill' ? 'Думаю…' : `Зову ${selected.called}…`, startedAt, image: selected.image }
+    message.activities = []
+    S.current.scrollToEnd = true; setInput(''); setAttachments([]); setHasMessages(true); setBusy(true); busyRef.current = true; setToolsOpen(false); setMention(null); setMentionOpen(false); setStatusText(message.calling.text); setActiveAgent(selected.id === 'bill' ? BILL : selected); repaint()
+    try {
+      const requestText = searchEnabled && text && !/найди|поищи|поиск|интернет/i.test(text) ? `Найди в интернете: ${text}` : text
+      const response = await officeRequest({ action: 'message', text: requestText, choice, images: images.map(({ data, mimeType }) => ({ data, mimeType })) })
+      if (response.update && !update && previous) {
+        messagesRef.current = messagesRef.current.filter((item) => item.id !== message.id)
+        setResponse(previous, response, startedAt, true)
+      } else setResponse(message, response, startedAt, Boolean(response.update || update))
+      if (response.onboarding) onboardingMessageRef.current = message
+      else if (onboarding && (response.update || update)) onboardingMessageRef.current = message
+      if (response.onboarding === false) setOnboarding(false)
+      S.current.scrollToEnd = true
+    } catch (error) {
+      if (error.auth) { setAccess(true); setStarted(false); startedRef.current = false; setHasMessages(false); setBusy(false); busyRef.current = false; return }
+      setResponse(message, { agent: 'bill', text: error.message }, startedAt, true)
+    } finally { repaint() }
+  }
+
+  function submitForm(text, kind, choice = null) { send(text, [], choice) }
+
+  function openCalendar() { setToolsOpen(false); send('Покажи моё расписание на неделю', []) }
 
   useEffect(() => {
     if (!mentionOpen) return
@@ -489,7 +535,7 @@ export default function App() {
     if (!hit) return
     const msg = messagesRef.current.find((m) => m.id === hit.id)
     if (!msg) return
-    const text = msg.markdown ? markdownText(msg.markdown, msg.files) : msg.words.map((w) => w.w).join(' ')
+    const text = msg.markdown ? markdownText(msg.markdown) : msg.words.map((w) => w.w).join(' ')
     if (hit.kind === 'like') msg.liked = !msg.liked
     if (hit.kind === 'copy') navigator.clipboard?.writeText(text)
     if (hit.kind === 'share') {
@@ -526,31 +572,22 @@ export default function App() {
 
   const mentionAgents = mention ? filterMentionAgents(mention.query) : []
   const highlightedMention = mentionOpen && mentionAgents[mentionIndex] ? `mention-${mentionAgents[mentionIndex].id}` : undefined
-  const activeWorkspace = fileEntries.find((entry) => entry.id === workspaceSelection?.id) || workspaceSelection
 
   return (
-    <div className="app" ref={appRef} data-snow-mode={snowEnabled ? 'on' : 'off'} data-has-messages={hasMessages ? 'true' : 'false'} data-workspace-open={activeWorkspace ? 'true' : 'false'}>
+    <div className="app" ref={appRef} data-snow-mode={started && snowEnabled ? 'on' : 'off'} data-has-messages={hasMessages ? 'true' : 'false'} data-started={started ? 'true' : 'false'}>
       <canvas ref={sceneRef} className="scene" aria-hidden="true" />
-      {snowEnabled && <Snowfall barRef={barRef} />}
+      {started && snowEnabled && <Snowfall barRef={barRef} />}
 
-      {/* Слой жестов и кликов: без нативной прокрутки, поэтому без рывков */}
       <div className="layer" ref={layerRef} onClick={onLayerClick}>
         <div className="textLayer" role="log" aria-label="Сообщения" aria-live="off" onClick={onMessageMention}>
           <div ref={textLayerRef} className="textContent" />
         </div>
-        <div className="fileLayer">
-          <div ref={fileLayerRef} className="fileContent">
-            {fileEntries.map((entry) => <FileAttachment key={entry.id} entry={entry} onOpen={openWorkspace} sceneCanvasRef={sceneRef} />)}
-          </div>
-        </div>
+        <div className="formLayer"><div ref={formLayerRef} className="formContent">{formEntries.map((entry) => <PlannerForm key={entry.id} entry={entry} busy={busy} sceneCanvasRef={sceneRef} onSubmit={submitForm} onPhoto={openPhoto} />)}</div></div>
       </div>
 
-      <div className={`emptyGreeting${hasMessages ? ' is-hidden' : ''}`} aria-hidden={hasMessages}>
-        <div className="greetingLine">
-          <p lang="en">Let It Snow <span className="emptySnowflake" aria-hidden="true">❄️</span></p>
-        </div>
-      </div>
-      {hasMessages && (
+      {!started && <Landing onStart={startOffice} loading={starting} access={access} onAccess={loginOffice} accessValue={accessValue} onAccessChange={setAccessValue} accessError={accessError} />}
+      {notice && <div className="officeNotice" role="status">{notice}</div>}
+      {started && (
         <button
           type="button"
           className="snowToggle"
@@ -564,15 +601,16 @@ export default function App() {
       )}
       <div className="visuallyHidden" role="status" aria-live="polite">{statusText}</div>
 
-      <header className="header">
+      {started && <header className="header">
         <AgentIdentity agent={activeAgent} sceneCanvasRef={sceneRef} />
-      </header>
+      </header>}
 
-      <footer className="composer">
+      {started && <footer className="composer">
         <div className="composerBody">
+          {attachments.length > 0 && <div className="attachmentPreview" aria-label="Прикреплённые фото">{attachments.map((image) => <div key={image.id}><img src={image.preview} alt={image.name} /><button type="button" aria-label={`Убрать ${image.name}`} onClick={() => setAttachments((items) => items.filter((item) => item.id !== image.id))}>×</button></div>)}</div>}
           <div className="bar" ref={barRef}>
           <LiquidGlass {...GLASS_STYLE} sceneCanvasRef={sceneRef} />
-          <ToolMenu open={toolsOpen} searchEnabled={searchEnabled} usageVisible={usageVisible} sceneCanvasRef={sceneRef} onToggle={toggleTools} onClose={() => setToolsOpen(false)} onMention={openMention} onSearch={toggleSearch} onUsage={toggleUsage} />
+          <ToolMenu open={toolsOpen} searchEnabled={searchEnabled} usageVisible={usageVisible} sceneCanvasRef={sceneRef} onToggle={toggleTools} onClose={() => setToolsOpen(false)} onMention={openMention} onSearch={toggleSearch} onUsage={toggleUsage} onPhoto={() => openPhoto(false)} onCalendar={openCalendar} />
           <input
             ref={inputRef}
             type="text"
@@ -603,8 +641,8 @@ export default function App() {
           <MentionPicker pickerRef={mentionRef} open={mentionOpen} agents={mentionAgents} highlighted={mentionIndex} onHighlight={setMentionIndex} onSelect={selectMention} />
           <button
             className="sendBtn"
-            onClick={send}
-            disabled={!input.trim() || busy}
+            onClick={() => send()}
+            disabled={(!input.trim() && !attachments.length) || busy}
             aria-label="Отправить"
           >
             {sendPng ? (
@@ -624,8 +662,8 @@ export default function App() {
           </div>
         </div>
         <p className="composerCredit">made by @ibartyom</p>
-      </footer>
-      {activeWorkspace && <DocumentWorkspace file={activeWorkspace.file} open={workspaceOpen} sceneCanvasRef={sceneRef} onClose={closeWorkspace} />}
+      </footer>}
+      <input ref={photoRef} type="file" accept="image/jpeg,image/png,image/webp" multiple hidden onChange={(event) => addPhotos(event.target.files, photoAutoRef.current)} />
     </div>
   )
 }

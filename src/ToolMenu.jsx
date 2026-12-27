@@ -1,9 +1,10 @@
 import { useEffect, useRef } from 'react'
+import { CalendarDays, ImagePlus, Plus } from 'lucide-react'
 import { GLASS_STYLE } from './AgentIdentity.jsx'
 import { LiquidGlass } from './glass/LiquidGlass.jsx'
 import { TOOL_ITEMS } from './composerTools.js'
 
-export function ToolMenu({ open, searchEnabled, usageVisible, sceneCanvasRef, onToggle, onClose, onMention, onSearch, onUsage }) {
+export function ToolMenu({ open, searchEnabled, usageVisible, sceneCanvasRef, onToggle, onClose, onMention, onSearch, onUsage, onPhoto, onCalendar }) {
   const ref = useRef(null)
 
   useEffect(() => {
@@ -32,7 +33,7 @@ export function ToolMenu({ open, searchEnabled, usageVisible, sceneCanvasRef, on
         aria-controls="tools-menu"
         onClick={onToggle}
       >
-        <img src="/tools.png" alt="" width="22" height="22" className="toolsIcon" draggable="false" />
+        <Plus size={22} strokeWidth={1.8} className="toolsIcon" aria-hidden="true" />
       </button>
       <div id="tools-menu" className="toolMenu" data-open={open ? 'true' : 'false'} aria-hidden={!open}>
         {TOOL_ITEMS.map((tool, index) => (
@@ -46,10 +47,10 @@ export function ToolMenu({ open, searchEnabled, usageVisible, sceneCanvasRef, on
             tabIndex={open ? 0 : -1}
             onPointerDown={tool.id === 'mention' ? (event) => event.preventDefault() : undefined}
             onMouseDown={tool.id === 'mention' ? (event) => event.preventDefault() : undefined}
-            onClick={tool.id === 'mention' ? onMention : tool.id === 'search' ? onSearch : onUsage}
+            onClick={tool.id === 'mention' ? onMention : tool.id === 'search' ? onSearch : tool.id === 'usage' ? onUsage : tool.id === 'photo' ? onPhoto : onCalendar}
           >
             <LiquidGlass {...GLASS_STYLE} sceneCanvasRef={sceneCanvasRef} />
-            <img src={tool.image} alt="" width="20" height="20" draggable="false" />
+            {tool.image ? <img src={tool.image} alt="" width="20" height="20" draggable="false" /> : tool.icon === 'photo' ? <ImagePlus size={20} strokeWidth={1.8} aria-hidden="true" /> : <CalendarDays size={20} strokeWidth={1.8} aria-hidden="true" />}
           </button>
         ))}
       </div>
