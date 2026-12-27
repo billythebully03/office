@@ -124,10 +124,15 @@ function drawLine(ctx, line, x, y, now, times = [], color = '#ffffff', fade = tr
   drawMentions(ctx, line, x, baseline, now, times, fade)
 }
 
-function drawTable(ctx, table, x, y, now, times, firstWord) {
+function drawTable(ctx, table, x, y, now, times, firstWord, scrollLeft = 0) {
   const opacity = times[firstWord] === undefined ? 1 : easeOut((now - times[firstWord]) / FADE_MS)
+  const viewport = table.viewportWidth ?? table.width
+  const maxScroll = Math.max(0, table.width - viewport)
+  const offset = Math.min(Math.max(scrollLeft, 0), maxScroll)
   ctx.save()
   ctx.globalAlpha *= opacity
+  ctx.save()
+  ctx.beginPath(); ctx.rect(x, y, viewport, table.height); ctx.clip(); ctx.translate(-offset, 0)
   ctx.beginPath()
   ctx.roundRect(x, y, table.width, table.height, 10)
   ctx.fillStyle = TABLE_BG
@@ -162,6 +167,12 @@ function drawTable(ctx, table, x, y, now, times, firstWord) {
     }
   }
   ctx.restore()
+  if (maxScroll && offset < maxScroll - 1) {
+    const fade = ctx.createLinearGradient(x + viewport - 18, 0, x + viewport, 0)
+    fade.addColorStop(0, 'rgba(28,28,30,0)'); fade.addColorStop(1, 'rgba(28,28,30,0.72)')
+    ctx.fillStyle = fade; ctx.fillRect(x + viewport - 18, y + 1, 18, table.height - 2)
+  }
+  ctx.restore()
 }
 
 export class ChatScene {
@@ -181,6 +192,8 @@ export class ChatScene {
     this.textEntries = []
     this.formEntries = []
     this.formSignature = '[]'
+    this.tableScroll = new Map()
+    this.onTableScroll = (id, left) => { if (this.tableScroll.get(id) !== left) { this.tableScroll.set(id, left); this.invalidate() } }
     this.motion = window.matchMedia?.('(prefers-reduced-motion: reduce)')
     this.tintCache = new Map()
     this.blur = new ProgressiveBlur(this.content)
@@ -280,7 +293,7 @@ export class ChatScene {
   }
 
   syncText(layer, scrollTop) {
-    syncSelectableText(layer, this.textEntries, scrollTop)
+    syncSelectableText(layer, this.textEntries, scrollTop, this.onTableScroll)
   }
 
   blocks(message) {
@@ -362,8 +375,12 @@ export class ChatScene {
             if (blockIndex) y += 10
             const firstWord = counter.value
             const table = layoutTable(cctx, block, tw, counter)
-            drawTable(cctx, table, x0, y, now, times, firstWord)
-            this.textEntries.push({ id: `${m.id}-table-${blockIndex}`, messageId: m.id, role: 'table', x: x0, y, width: table.width, height: table.height, columns: table.columns, rows: table.rows.map((row) => ({ ...row, cells: row.cells.map((cell) => ({ ...cell, lines: cell.lines.map((line, index) => ({ ...line, x: TABLE_PADDING + line.x, y: (row.height - cell.lines.length * TABLE_LINE_HEIGHT) / 2 + index * TABLE_LINE_HEIGHT })) })) })) })
+            const tableId = `${m.id}-table-${blockIndex}`
+            const maxScroll = Math.max(0, table.width - table.viewportWidth)
+            const scrollLeft = Math.min(this.tableScroll.get(tableId) || 0, maxScroll)
+            if (scrollLeft !== (this.tableScroll.get(tableId) || 0)) this.tableScroll.set(tableId, scrollLeft)
+            drawTable(cctx, table, x0, y, now, times, firstWord, scrollLeft)
+            this.textEntries.push({ id: tableId, messageId: m.id, role: 'table', x: x0, y, width: table.viewportWidth, contentWidth: table.width, scrollable: table.scrollable, height: table.height, columns: table.columns, rows: table.rows.map((row) => ({ ...row, cells: row.cells.map((cell) => ({ ...cell, lines: cell.lines.map((line, index) => ({ ...line, x: TABLE_PADDING + line.x, y: (row.height - cell.lines.length * TABLE_LINE_HEIGHT) / 2 + index * TABLE_LINE_HEIGHT })) })) })) })
             y += table.height
           } else {
             if (blockIndex) y += block.type === 'heading' ? 10 : 12

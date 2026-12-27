@@ -1,5 +1,5 @@
-import { AGENT_PROFILES, DEFAULT_TIMEZONE } from '../src/plannerConfig.js'
-import { calendarTable, conflicts, dateShift, durationMinutes, expandedEvents, humanDate, localDate, normalizeEvent, parseDate, parseScheduleText, parseTime, scheduleTable, suggestTime, timeMinutes, toTime, weekRange } from './calendar.js'
+import { AGENT_PROFILES, DAY_NAMES, DEFAULT_TIMEZONE } from '../src/plannerConfig.js'
+import { analyzeScheduleText, calendarTable, conflicts, dateShift, durationMinutes, expandedEvents, humanDate, localDate, malformedScheduleEvent, normalizeEvent, parseDate, parseTime, scheduleTable, suggestTime, timeMinutes, toTime, weekRange, weekday } from './calendar.js'
 import { generate, unavailableMessage } from './gemini.js'
 import { getStore, persistent } from './store.js'
 import { searchWeb } from './search.js'
@@ -19,12 +19,40 @@ function greeting(workspace) {
   if (workspace.onboarding?.step === 'done') return { agent: 'bill', text: workspace.profile?.name ? `С возвращением, ${workspace.profile.name}! Чем займёмся?` : 'С возвращением! Чем займёмся?', form: null }
   if (workspace.onboarding?.step === 'about') return { agent: 'bill', text: `Привет, ${workspace.profile?.name || 'друг'}! Расскажи пару слов о себе: чем занимаешься и как обычно проходит твой день?`, form: form('about', { label: 'Пара слов о тебе', placeholder: 'Например, учусь и подрабатываю по вечерам', button: 'Продолжить', skip: 'Пока пропустить', step: 2 }) }
   if (workspace.onboarding?.step === 'schedule') return { agent: 'bill', text: 'Теперь про расписание. Ты работаешь или учишься? Пришли фото расписания кнопкой с плюсом или опиши дни и время — я разберу и покажу таблицу на проверку.', form: form('schedule', { label: 'Твоё расписание', placeholder: 'Например, пн и ср с 9:00 до 14:00 — занятия', button: 'Продолжить', photo: 'Прикрепить фото', skip: 'Пока пропустить', step: 3 }) }
+  if (workspace.onboarding?.step === 'review') return reviewMessage((workspace.draft || []).filter((event) => !malformedScheduleEvent(event)), '', workspace.draftFreeDays || [])
   return { agent: 'bill', text: 'Привет! Я Билл, я здесь за порядок. Давай начнём с простого — как тебя зовут?', form: form('name', { label: 'Как тебя зовут?', placeholder: 'Твоё имя', button: 'Продолжить', step: 1 }) }
 }
 
-function reviewMessage(draft, note) {
-  const table = scheduleTable(draft)
+function reviewMessage(draft, note, freeDays = []) {
+  const table = scheduleTable(draft, freeDays)
   return { agent: 'patrick', text: `Вот как я разобрал расписание. ${note ? `${note} ` : ''}Проверь, всё ли верно${table ? ' — если да, сохраню' : ' — не всё удалось разобрать, можно поправить'}.\n\n${table}`, form: form('review', { button: 'Всё верно', edit: 'Поправить', step: 3 }) }
+}
+
+function mergeDraft(previous, parsed, previousFree = [], parsedFree = []) {
+  const changed = new Set([...parsed.map((event) => event.weekday), ...parsedFree]); const free = new Set(parsedFree)
+  const subject = (event) => normalize(event.title).split(/\s*(?:\(|·)/u)[0].trim()
+  const events = previous.filter((event) => {
+    if (malformedScheduleEvent(event) || free.has(event.weekday)) return false
+    const replacements = parsed.filter((item) => item.weekday === event.weekday)
+    if (!replacements.length) return true
+    const old = previous.filter((item) => item.weekday === event.weekday)
+    return replacements.length < old.length && !replacements.some((item) => subject(item) === subject(event))
+  })
+  const freeDays = [...new Set([...previousFree.filter((day) => !changed.has(day)), ...parsedFree])]
+  return { events: [...events, ...parsed], freeDays }
+}
+
+async function saveSchedule(store, workspace, draft, freeDays = []) {
+  const valid = draft.map(normalizeEvent).filter((event) => event && !malformedScheduleEvent(event))
+  const days = new Set([...valid.map((event) => event.weekday), ...freeDays])
+  for (const event of await store.events()) {
+    if (event.source === 'schedule' && event.active !== false && (malformedScheduleEvent(event) || days.has(event.weekday))) await store.updateEvent(event.id, { active: false })
+  }
+  if (valid.length) await store.addEvents(valid)
+  workspace.freeDays = [...new Set([...(workspace.freeDays || []).filter((day) => !valid.some((event) => event.weekday === day)), ...freeDays])]
+  workspace.draft = []; workspace.draftFreeDays = []; workspace.onboarding.step = 'done'
+  await store.saveWorkspace(workspace)
+  return valid
 }
 
 function memoryKey(value) { return clean(value).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').slice(0, 65) || 'note' }
@@ -83,11 +111,16 @@ async function cancelEvent(store, args) {
 }
 
 async function parseSchedule(text, images, env) {
-  if (!images.length) { const events = parseScheduleText(text); if (events.length) return { events, note: '', usage: { tokens: 0, requests: 0 } } }
-  const response = await generate({ agent: 'patrick', prompt: `Распознай недельное расписание из сообщения или изображения. Верни только JSON с events и note. weekday: 0 понедельник, 6 воскресенье. Время 24-часовое HH:MM. kind: lesson или break. Не выдумывай: если время или день нельзя прочитать, не добавляй это в events и объясни в note. Если пользователь написал даты вместо повторов, всё равно укажи weekday, если день понятен. Текст пользователя: ${text || 'фото расписания'}`, parts: images.map((image) => ({ inlineData: { mimeType: image.mimeType, data: image.data } })), schema: true, env })
-  if (response.unavailable) return { unavailable: true, status: response.status, events: [], note: '' }
-  const events = (response.data?.events || []).map((event) => normalizeEvent({ ...event, date: null, source: 'schedule' })).filter(Boolean)
-  return { events, note: clean(response.data?.note, 160), usage: response.usage }
+  const local = analyzeScheduleText(text)
+  const note = local.unresolved.length ? `Не нашёл время для: ${local.unresolved.map((day) => DAY_NAMES[day]).join(', ')}. Уточни, пожалуйста.` : ''
+  if (!images.length && (local.events.length || local.freeDays.length)) return { ...local, note, usage: { tokens: 0, requests: 0 } }
+  const response = await generate({ agent: 'patrick', prompt: `Распознай недельное расписание из сообщения или изображения. Верни только JSON с events, note и freeDays. weekday: 0 понедельник, 6 воскресенье. Время 24-часовое HH:MM. kind: lesson или break. Каждое занятие — отдельный объект events, даже если в день несколько занятий. Название должно содержать только предмет/событие и, если указано, преподавателя или формат (например, Математика (Ксения), Английский (Настя) · заочно). Дорогу и пояснения не помещай в название следующего занятия: если дорога указана, добавь её кратко в note самого занятия. Не распространяй время одного занятия на другие дни. «Тот же» относится к предыдущему совпадающему предмету; «свободно» означает день без занятий, укажи его в freeDays. Не выдумывай: если время или день нельзя прочитать, объясни в note. Если пользователь написал даты вместо повторов, укажи weekday, если день понятен. Текст пользователя: ${text || 'фото расписания'}`, parts: images.map((image) => ({ inlineData: { mimeType: image.mimeType, data: image.data } })), schema: true, env })
+  if (response.unavailable) return local.events.length || local.freeDays.length ? { ...local, note: note || 'Фото пока не прочиталось, но расписание из текста удалось разобрать.', usage: response.usage } : { unavailable: true, status: response.status, events: [], freeDays: [], note: '' }
+  const modelEvents = (response.data?.events || []).map((event) => normalizeEvent({ ...event, title: event.note ? `${event.title || 'Занятие'} · ${clean(event.note, 80)}` : event.title, date: null, source: 'schedule' })).filter(Boolean)
+  const merged = [...local.events]
+  for (const event of modelEvents) if (!merged.some((item) => item.weekday === event.weekday && item.start === event.start && item.end === event.end)) merged.push(event)
+  const freeDays = [...new Set([...local.freeDays, ...(response.data?.freeDays || []).filter((day) => Number.isInteger(day) && day >= 0 && day <= 6)])]
+  return { events: merged, freeDays, unresolved: local.unresolved, note: clean(response.data?.note, 160) || note, usage: response.usage }
 }
 
 async function calendarTool(store, workspace, name, args) {
@@ -96,7 +129,7 @@ async function calendarTool(store, workspace, name, args) {
   const today = localDate(new Date(), workspace.profile?.timezone || DEFAULT_TIMEZONE)
   const date = args.date || today; const range = args.week ? weekRange(date) : { from: date, to: date }
   const events = await store.events(); const exceptions = await store.exceptions(); const expanded = expandedEvents(events, range.from, range.to, exceptions)
-  return { date, from: range.from, to: range.to, events: expanded, table: calendarTable(expanded, range.from, range.to) }
+  return { date, from: range.from, to: range.to, events: expanded, table: calendarTable(expanded, range.from, range.to, workspace.freeDays || []) }
 }
 
 async function executeTool(store, workspace, name, args, env, depth = 0) {
@@ -150,16 +183,17 @@ async function processOffice(body, env = process.env, store = getStore(env)) {
   }
   if (step === 'schedule' || step === 'review') {
     if (step === 'review' && (yes(text) || body?.choice === 'confirm')) {
-      const draft = (workspace.draft || []).map(normalizeEvent).filter(Boolean)
-      if (draft.length) await store.addEvents(draft)
-      workspace.draft = []; workspace.onboarding.step = 'done'; await store.saveWorkspace(workspace)
+      const draft = (workspace.draft || []).map(normalizeEvent).filter((event) => event && !malformedScheduleEvent(event))
+      const freeDays = workspace.draftFreeDays || []
+      if (!draft.length && !freeDays.length) { workspace.draft = []; workspace.draftFreeDays = []; workspace.onboarding.step = 'schedule'; await store.saveWorkspace(workspace); return { agent: 'patrick', text: 'Старый разбор оказался неверным. Пришли расписание ещё раз — я разделю занятия по дням и времени.', form: form('schedule', { label: 'Твоё расписание', placeholder: 'Например, вторник с 15:00 до 17:00 — физика', button: 'Продолжить', photo: 'Прикрепить фото', step: 3 }), onboarding: true, update: true } }
+      await saveSchedule(store, workspace, draft, freeDays)
       return { agent: 'bill', text: `Готово${workspace.profile?.name ? `, ${workspace.profile.name}` : ''}! Расписание сохранил. Если что-то отменят или перенесут, просто скажи — уберу только на этот день. Теперь можно ставить встречи.`, form: null, onboarding: false, update: true }
     }
     if (step === 'review' && (body?.choice === 'edit' || /поправ|исправ|не так|нет/iu.test(text))) return { agent: 'patrick', text: 'Что поправить? Напиши дни и время, которые отличаются, или пришли другое фото — я обновлю таблицу.', form: form('schedule', { label: 'Поправить расписание', placeholder: 'Например, вторник с 10:00 до 13:00', button: 'Обновить', photo: 'Прикрепить фото', skip: 'Пока пропустить', step: 3 }), onboarding: true, update: true }
     if (/пропуст|потом|нет расписан|не учусь|не работаю|дальше/iu.test(text) && !images.length) { workspace.onboarding.step = 'done'; await store.saveWorkspace(workspace); return { agent: 'bill', text: 'Окей, без расписания пока. Если появится — просто пришли фото или опиши. Чем займёмся?', form: null, onboarding: false, update: true } }
     if (text || images.length) {
       const parsed = await parseSchedule(text, images, env)
-      if (parsed.events.length) { workspace.draft = parsed.events; workspace.onboarding.step = 'review'; await store.saveWorkspace(workspace); return { ...reviewMessage(parsed.events, parsed.note), onboarding: true, update: true, usage: parsed.usage } }
+      if (parsed.events.length || parsed.freeDays?.length) { const merged = step === 'review' ? mergeDraft(workspace.draft || [], parsed.events, workspace.draftFreeDays || [], parsed.freeDays || []) : { events: parsed.events, freeDays: parsed.freeDays || [] }; workspace.draft = merged.events; workspace.draftFreeDays = merged.freeDays; workspace.onboarding.step = 'review'; await store.saveWorkspace(workspace); return { ...reviewMessage(merged.events, parsed.note, merged.freeDays), onboarding: true, update: true, usage: parsed.usage } }
       if (parsed.unavailable) return { agent: 'patrick', text: images.length ? 'Я не смог прочитать фото: модель сейчас недоступна. Можно описать расписание текстом или попробовать ещё раз после подключения Gemini.' : 'Пока не могу разобрать расписание автоматически — подключи Gemini или напиши дни и время явно, например: «Пн 09:00–14:00, среда 10:00–13:00».', form: form('schedule', { label: 'Расписание', placeholder: 'Пн 09:00–14:00, среда 10:00–13:00', button: 'Продолжить', photo: 'Прикрепить фото', skip: 'Пока пропустить', step: 3 }), onboarding: true, update: true }
       return { agent: 'patrick', text: `${parsed.note || 'Не удалось уверенно разобрать дни и время.'} Можно прислать более чёткое фото или написать, например: «Пн 09:00–14:00, среда 10:00–13:00».`, form: form('schedule', { label: 'Расписание', placeholder: 'Пн 09:00–14:00, среда 10:00–13:00', button: 'Продолжить', photo: 'Прикрепить фото', skip: 'Пока пропустить', step: 3 }), onboarding: true, update: true }
     }
@@ -168,13 +202,15 @@ async function processOffice(body, env = process.env, store = getStore(env)) {
   if (!text && !images.length && !body?.choice) return { agent: 'bill', text: 'Напиши, чем помочь, или пришли фото расписания.' }
   if (images.length) {
     const parsed = await parseSchedule(text, images, env)
-    if (parsed.events.length) { workspace.draft = parsed.events; workspace.onboarding.step = 'review'; await store.saveWorkspace(workspace); return { ...reviewMessage(parsed.events, parsed.note), onboarding: true, update: false, usage: parsed.usage } }
+    if (parsed.events.length || parsed.freeDays?.length) { workspace.draft = parsed.events; workspace.draftFreeDays = parsed.freeDays || []; workspace.onboarding.step = 'review'; await store.saveWorkspace(workspace); return { ...reviewMessage(parsed.events, parsed.note, parsed.freeDays), onboarding: true, update: false, usage: parsed.usage } }
     return { agent: 'patrick', text: parsed.unavailable ? 'Не удалось прочитать фото: проверь подключение Gemini. Можно описать расписание текстом.' : parsed.note || 'Не увидел ясных дней и времени. Пришли более чёткое фото или опиши расписание текстом.' }
   }
-  const explicitSchedule = parseScheduleText(text)
-  if (explicitSchedule.length && /расписан|пн|понедельник|вторник|среда|среду|четверг|пятница|пятницу|суббота|воскресенье/iu.test(text)) {
-    workspace.draft = explicitSchedule; workspace.onboarding.step = 'review'; await store.saveWorkspace(workspace)
-    return { ...reviewMessage(explicitSchedule, ''), onboarding: true, update: false }
+  const explicitSchedule = analyzeScheduleText(text)
+  const eventCommand = /^(?:поставь|запиши|добавь|назначь|создай|напомни|забронируй|запланируй)(?:\s|$)/iu.test(text)
+  const calendarQuery = /^(?:покажи|что|какое|какие|есть ли|сколько|выведи)(?:\s|$)/iu.test(text)
+  if ((explicitSchedule.events.length || explicitSchedule.freeDays.length) && !cancelIntent(text) && !calendarQuery && (!eventCommand || /расписан/iu.test(text) && !/встреч|событи/iu.test(text))) {
+    workspace.draft = explicitSchedule.events; workspace.draftFreeDays = explicitSchedule.freeDays; workspace.onboarding.step = 'review'; await store.saveWorkspace(workspace)
+    return { ...reviewMessage(explicitSchedule.events, explicitSchedule.unresolved.length ? `Не нашёл время для: ${explicitSchedule.unresolved.map((day) => DAY_NAMES[day]).join(', ')}.` : '', explicitSchedule.freeDays), onboarding: true, update: false }
   }
   if (workspace.pending) {
     if (yes(text) || body?.choice === 'confirm' || parseTime(text, Number(workspace.pending.start.slice(0, 2)))) {
@@ -201,8 +237,10 @@ async function processOffice(body, env = process.env, store = getStore(env)) {
     return { agent: 'todd', text: result.text || result.error, form: result.conflict && result.pending?.alternative ? form('proposal', { button: `Да, в ${result.pending.alternative}`, edit: 'Другое время' }) : null }
   }
   if (calendarIntent(text)) {
-    const baseDate = parseDate(text, today) || today; const date = /следующ.*недел/iu.test(text) ? dateShift(baseDate, 7) : baseDate; const range = /недел|расписан/iu.test(text) ? weekRange(date) : { from: date, to: date }; const events = await store.events(); const exceptions = await store.exceptions(); const expanded = expandedEvents(events, range.from, range.to, exceptions); const table = calendarTable(expanded, range.from, range.to)
-    return { agent: 'todd', text: table ? `Вот что у тебя ${range.from === range.to ? `на ${humanDate(date)}` : 'на неделю'}.\n\n${table}` : 'Пока здесь пусто. Можешь добавить встречу или прислать расписание.' }
+    const explicitDate = parseDate(text, today); const baseDate = explicitDate || today; const date = /следующ.*недел/iu.test(text) ? dateShift(baseDate, 7) : baseDate; const range = /недел/iu.test(text) || /расписан/iu.test(text) && !explicitDate ? weekRange(date) : { from: date, to: date }; const events = await store.events(); const exceptions = await store.exceptions(); const expanded = expandedEvents(events, range.from, range.to, exceptions); const table = calendarTable(expanded, range.from, range.to, workspace.freeDays || [])
+    const legacy = events.some(malformedScheduleEvent) ? ' Старую запись, которую раньше разобрал неверно, не учитываю. Пришли расписание ещё раз — обновлю его.' : ''
+    if (!table && range.from === range.to) return { agent: 'todd', text: `${DAY_NAMES[weekday(date)]}, ${humanDate(date)} — свободно.${legacy}` }
+    return { agent: 'todd', text: table ? `Вот что у тебя ${range.from === range.to ? `на ${humanDate(date)} (${DAY_NAMES[weekday(date)].toLowerCase()})` : 'на неделю'}.\n\n${table}${legacy ? `\n\n${legacy.trim()}` : ''}` : `Пока здесь пусто. Можешь добавить встречу или прислать расписание.${legacy}` }
   }
   if (memoryIntent(text)) {
     const content = clean(text.replace(/^\s*(?:запомни|не забывай|помни)[:,\s]*/iu, ''), 500)

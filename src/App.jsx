@@ -243,6 +243,7 @@ export default function App() {
 
     const onWheel = (event) => {
       if (event.ctrlKey) return
+      if (event.target?.closest?.('.markdownTableText[data-scrollable="true"]') && (event.shiftKey || Math.abs(event.deltaX) > Math.abs(event.deltaY))) return
       event.preventDefault()
       const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? (viewportRef.current?.height || 1) : 1
       st.v = 0
@@ -466,7 +467,7 @@ export default function App() {
 
   function expectedAgent(text, images = []) {
     if (searchEnabled) return ALL_AGENTS.find((agent) => agent.id === 'ralph')
-    if (images.length || onboarding && /расписани|пн|понедельник|вторник|среда|четверг|пятница/i.test(text)) return ALL_AGENTS.find((agent) => agent.id === 'patrick')
+    if (images.length || onboarding && /расписани|пн|понедельник|вторник|среда|четверг|пятница|суббота|воскресенье/i.test(text)) return ALL_AGENTS.find((agent) => agent.id === 'patrick')
     const requested = resolveMentionAgent(text)
     if (requested) return requested
     if (/расписани|календар|встреч|событи|занят|урок|отмен|поставь|покажи/i.test(text)) return ALL_AGENTS.find((agent) => agent.id === 'todd')

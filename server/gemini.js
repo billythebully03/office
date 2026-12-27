@@ -15,7 +15,7 @@ export const TOOL_DEFINITIONS = [
 ]
 
 const SCHEDULE_SCHEMA = {
-  type: 'OBJECT', properties: { events: { type: 'ARRAY', items: { type: 'OBJECT', properties: { weekday: { type: 'INTEGER' }, title: { type: 'STRING' }, start: { type: 'STRING' }, end: { type: 'STRING' }, kind: { type: 'STRING', enum: ['lesson', 'break'] } }, required: ['weekday', 'title', 'start', 'end'] } }, note: { type: 'STRING' } }, required: ['events'],
+  type: 'OBJECT', properties: { events: { type: 'ARRAY', items: { type: 'OBJECT', properties: { weekday: { type: 'INTEGER' }, title: { type: 'STRING' }, start: { type: 'STRING' }, end: { type: 'STRING' }, kind: { type: 'STRING', enum: ['lesson', 'break'] }, note: { type: 'STRING' } }, required: ['weekday', 'title', 'start', 'end'] } }, note: { type: 'STRING' }, freeDays: { type: 'ARRAY', items: { type: 'INTEGER' } } }, required: ['events'],
 }
 
 function modelFor(agent, env) {

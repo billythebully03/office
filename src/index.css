@@ -166,7 +166,7 @@ img {
   position: absolute;
   inset: 0;
   z-index: 1;
-  touch-action: none;
+  touch-action: pan-x;
   overscroll-behavior: none;
 }
 
@@ -224,7 +224,11 @@ img {
 
 .markdownBold { font-weight: 700; }
 .markdownItalic { font-style: italic; }
-.markdownTableText { position: absolute; }
+.markdownTableText { position: absolute; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.28) transparent; touch-action: pan-x; }
+.markdownTableText[data-scrollable='true'] { pointer-events: auto; }
+.markdownTableText::-webkit-scrollbar { height: 4px; }
+.markdownTableText::-webkit-scrollbar-thumb { border-radius: 999px; background: rgba(255,255,255,.28); }
+.markdownTableText:focus-visible { outline: 1px solid rgba(255,255,255,.4); outline-offset: 3px; border-radius: 10px; }
 .markdownTableRow { position: absolute; left: 0; width: 100%; pointer-events: none; }
 .markdownTableCell { position: absolute; top: 0; pointer-events: none; }
 
