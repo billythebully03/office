@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { blurRadius, MAX_BLUR, ZONE_PX } from '../src/scene/progressiveBlur.js'
-import { getViewport, pixelRatio } from '../src/scene/viewport.js'
+import { blurRadius, bottomBlurRadius, BOTTOM_BLUR_GAP, BOTTOM_BLUR_RAMP, MAX_BLUR, ZONE_PX } from '../src/scene/progressiveBlur.js'
+import { getKeyboardInset, getLayoutViewport, getViewport, pixelRatio } from '../src/scene/viewport.js'
 
 function view(overrides = {}) {
   return { innerWidth: 390, innerHeight: 844, devicePixelRatio: 2, document: { documentElement: { clientWidth: 390, clientHeight: 844 } }, ...overrides }
@@ -37,7 +37,14 @@ test('does not treat pinch zoom as a keyboard resize', () => {
   })
 })
 
-test('blur increases continuously and symmetrically from both edges', () => {
+test('keeps the layout stable while calculating the keyboard inset separately', () => {
+  assert.deepEqual(getLayoutViewport(view()), { width: 390, height: 844 })
+  assert.equal(getKeyboardInset(view({ visualViewport: { width: 390, height: 520, scale: 1, offsetTop: 0 } }), 844), 324)
+  assert.equal(getKeyboardInset(view({ visualViewport: { width: 390, height: 520, scale: 1, offsetTop: 24 } }), 844), 300)
+  assert.equal(getKeyboardInset(view({ visualViewport: { width: 195, height: 422, scale: 2 } }), 844), 0)
+})
+
+test('blur increases continuously from the top edge', () => {
   assert.equal(blurRadius(0), MAX_BLUR)
   assert.equal(blurRadius(ZONE_PX), 0)
   assert.equal(blurRadius(ZONE_PX + 1), 0)
@@ -49,4 +56,14 @@ test('blur increases continuously and symmetrically from both edges', () => {
     assert.ok(current >= next)
     assert.ok(current - next < 0.02)
   }
+})
+
+test('bottom blur starts at the composer gap and reaches full strength behind it', () => {
+  assert.equal(BOTTOM_BLUR_GAP, 3)
+  assert.equal(bottomBlurRadius(-1), 0)
+  assert.equal(bottomBlurRadius(0), 0)
+  assert.ok(bottomBlurRadius(4) > 0)
+  assert.ok(bottomBlurRadius(4) < MAX_BLUR)
+  assert.equal(bottomBlurRadius(BOTTOM_BLUR_RAMP), MAX_BLUR)
+  assert.equal(bottomBlurRadius(BOTTOM_BLUR_RAMP + 20), MAX_BLUR)
 })
