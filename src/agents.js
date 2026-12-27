@@ -1,9 +1,9 @@
 export const BILL = { id: 'bill', name: 'Билл', image: '/bill.png' }
 
-// В репозитории картинки Тода и Патрика уже есть, но названы joe.png и patrikc.png.
+// Имена файлов совпадают с идентификаторами агентов.
 export const AGENTS = [
-  { id: 'todd', name: 'Тод', called: 'Тода', image: '/joe.png' },
-  { id: 'patrick', name: 'Патрик', called: 'Патрика', image: '/patrikc.png' },
+  { id: 'todd', name: 'Тод', called: 'Тода', image: '/todd.png' },
+  { id: 'patrick', name: 'Патрик', called: 'Патрика', image: '/patrick.png' },
   { id: 'josy', name: 'Джози', called: 'Джози', image: '/josy.png' },
   { id: 'ralph', name: 'Ральф', called: 'Ральфа', image: '/ralph.png' },
 ]

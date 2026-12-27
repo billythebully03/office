@@ -153,7 +153,10 @@ export class ChatScene {
   drawIcon(ctx, kind, cx, cy, color, filled) {
     const img = this.icons[kind]
     if (img && img.naturalWidth > 0) {
-      ctx.drawImage(this.tinted(kind, img, color), cx - ICON / 2, cy - ICON / 2, ICON, ICON)
+      const ratio = img.naturalWidth / img.naturalHeight
+      const width = Math.min(ICON, ICON * ratio)
+      const height = width / ratio
+      ctx.drawImage(this.tinted(kind, img, color), cx - width / 2, cy - height / 2, width, height)
     } else {
       drawVectorIcon(ctx, kind, cx, cy, color, filled)
     }

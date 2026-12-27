@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ArrowUp } from 'lucide-react'
 import { LiquidGlass } from './glass/LiquidGlass.jsx'
 import { AgentIdentity, GLASS_STYLE } from './AgentIdentity.jsx'
-import { BILL, CALL_DURATION_MS, CALL_SWITCH_MS, createMockActivities, chooseCall } from './agents.js'
+import { BILL, CALL_DURATION_MS, CALL_SWITCH_MS, TOOL_DEFINITIONS, createMockActivities, chooseCall } from './agents.js'
 import { ChatScene } from './scene/chatScene.js'
 import { BOTTOM_BLUR_GAP, GLASS_MARGIN } from './scene/progressiveBlur.js'
 import { getKeyboardInset, getLayoutViewport, getViewport, pixelRatio } from './scene/viewport.js'
@@ -126,7 +126,7 @@ export default function App() {
     const statusImages = { calling: new Image(), search: new Image(), thinking: new Image() }
     for (const [kind, image] of Object.entries(statusImages)) {
       image.onload = () => scene.invalidate()
-      image.src = kind === 'calling' ? BILL.image : kind === 'search' ? '/net.png' : '/guess.png'
+      image.src = kind === 'calling' ? BILL.image : TOOL_DEFINITIONS[kind].image
     }
     scene.statusImages = statusImages
     scene.statusImage = statusImages.calling

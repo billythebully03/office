@@ -3,11 +3,14 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { AGENTS, BILL, CALL_DURATION_MS, CALL_EXIT_MS, CALL_FADE_MS, CALL_SHIMMER_MS, CALL_SWITCH_MS, SEARCH_DURATION_MS, THINKING_DURATION_MS, TOOL_DEFINITIONS, TOOL_FADE_MS, activeActivity, activityOpacity, callingOpacity, callingShimmer, chooseCall, createMockActivities, createToolActivity } from '../src/agents.js'
 
-const files = new Set(['bill.png', 'joe.png', 'josy.png', 'patrikc.png', 'ralph.png'])
+const files = new Set(['bill.png', 'todd.png', 'josy.png', 'patrick.png', 'ralph.png'])
 
 test('Bill calls a random verb and a random available agent', () => {
   assert.equal(BILL.image, '/bill.png')
-  for (const agent of AGENTS) assert.ok(files.has(agent.image.slice(1)))
+  for (const agent of AGENTS) {
+    assert.ok(files.has(agent.image.slice(1)))
+    assert.equal(readFileSync(new URL(`../public/${agent.image.slice(1)}`, import.meta.url)).subarray(1, 4).toString(), 'PNG')
+  }
   assert.deepEqual(chooseCall(() => 0), { agent: AGENTS[0], text: 'Зову Тода' })
   assert.equal(chooseCall(() => 0.5).text, 'Бужу Джози')
   assert.equal(chooseCall(() => 0.99).text, 'Вызываю Ральфа')
@@ -62,11 +65,11 @@ test('search and thinking follow the call in order and do not overlap', () => {
 })
 
 test('the composer and activity PNG assets are present', () => {
-  for (const name of ['tools.png', 'net.png', 'guess.png']) {
+  for (const name of ['tools.png', 'net.png', 'guess.png', 'snow.png', 'send.png', 'like.png', 'copy.png', 'share.png']) {
     const png = readFileSync(new URL(`../public/${name}`, import.meta.url))
     assert.equal(png.subarray(1, 4).toString(), 'PNG')
-    assert.equal(png.readUInt32BE(16), 64)
-    assert.equal(png.readUInt32BE(20), 64)
+    assert.ok(png.readUInt32BE(16) > 0)
+    assert.ok(png.readUInt32BE(20) > 0)
   }
 })
 
