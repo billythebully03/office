@@ -26,8 +26,8 @@ export function AgentIdentity({ agent, sceneCanvasRef }) {
   return (
     <div className="identity" data-agent={agent.id}>
       <div className="avatarFrame">
-        {displayed.previous && <img key={`old-${displayed.key}`} src={displayed.previous.image} alt="" aria-hidden="true" className="avatar avatar-out" />}
-        <img key={`new-${displayed.key}`} src={displayed.current.image} alt={displayed.current.name} className={`avatar${displayed.previous ? ' avatar-in' : ''}`} />
+        {displayed.previous && <img key={`old-${displayed.key}`} src={displayed.previous.image} alt="" aria-hidden="true" className="avatar avatar-out" draggable="false" />}
+        <img key={`new-${displayed.key}`} src={displayed.current.image} alt={displayed.current.name} className={`avatar${displayed.previous ? ' avatar-in' : ''}`} draggable="false" />
       </div>
       <div className="nameBadge" style={width ? { width } : undefined}>
         <LiquidGlass {...GLASS_STYLE} sceneCanvasRef={sceneCanvasRef} />

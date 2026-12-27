@@ -1,4 +1,4 @@
-export const BILL = { id: 'bill', name: 'Билл', image: '/bill.png' }
+export const BILL = { id: 'bill', name: 'Билл', called: 'Билла', image: '/bill.png' }
 
 // Имена файлов совпадают с идентификаторами агентов.
 export const AGENTS = [
@@ -7,6 +7,10 @@ export const AGENTS = [
   { id: 'josy', name: 'Джози', called: 'Джози', image: '/josy.png' },
   { id: 'ralph', name: 'Ральф', called: 'Ральфа', image: '/ralph.png' },
 ]
+
+export const ALL_AGENTS = [BILL, ...AGENTS]
+export const ACCENT_COLOR = '#ffffff'
+export const USER_BUBBLE_COLOR = '#2c2c2e'
 
 export const CALL_VERBS = ['Зову', 'Бужу', 'Вызываю']
 export const CALL_FADE_MS = 300
@@ -23,24 +27,30 @@ export const TOOL_DEFINITIONS = {
   thinking: { kind: 'thinking', image: '/guess.png', duration: THINKING_DURATION_MS, texts: ['Думаю...', 'Размышляю о смысле бытия...', 'Философствую...'] },
 }
 
-export function chooseCall(random = Math.random) {
+export function chooseCall(random = Math.random, requestedAgent = null) {
   const pick = (items) => items[Math.min(items.length - 1, Math.max(0, Math.floor(random() * items.length)))]
   const verb = pick(CALL_VERBS)
-  const agent = pick(AGENTS)
+  const agent = requestedAgent || pick(AGENTS)
   return { agent, text: `${verb} ${agent.called}` }
 }
 
-export function createToolActivity(kind, startedAt, random = Math.random) {
+export function createToolActivity(kind, startedAt, random = Math.random, agent = null) {
   const definition = TOOL_DEFINITIONS[kind]
   if (!definition) return null
   const index = Math.min(definition.texts.length - 1, Math.max(0, Math.floor(random() * definition.texts.length)))
-  return { kind, image: definition.image, text: definition.texts[index], startedAt, duration: definition.duration, fade: TOOL_FADE_MS }
+  return { kind, image: agent?.image || definition.image, text: definition.texts[index], startedAt, duration: definition.duration, fade: TOOL_FADE_MS }
 }
 
-export function createMockActivities(startedAt, random = Math.random) {
-  const search = createToolActivity('search', startedAt, random)
-  const thinking = createToolActivity('thinking', startedAt + search.duration, random)
-  return [search, thinking]
+export function createMockActivities(startedAt, random = Math.random, agent = null, search = true) {
+  const activities = []
+  let next = startedAt
+  if (search) {
+    const activity = createToolActivity('search', next, random, agent)
+    activities.push(activity)
+    next += activity.duration
+  }
+  activities.push(createToolActivity('thinking', next, random, agent))
+  return activities
 }
 
 export function activityOpacity(elapsed, duration, fade = TOOL_FADE_MS, reduced = false) {
@@ -58,7 +68,7 @@ export function callingOpacity(elapsed, reduced = false) {
 export function activeActivity(message, now) {
   if (message?.calling) {
     const elapsed = now - message.calling.startedAt
-    if (elapsed >= 0 && elapsed < CALL_DURATION_MS) return { ...message.calling, kind: 'calling', image: BILL.image, duration: CALL_DURATION_MS, fade: CALL_FADE_MS }
+    if (elapsed >= 0 && elapsed < CALL_DURATION_MS) return { ...message.calling, kind: 'calling', image: message.calling.image || BILL.image, duration: CALL_DURATION_MS, fade: CALL_FADE_MS }
   }
   return message?.activities?.find((activity) => now >= activity.startedAt && now < activity.startedAt + activity.duration) || null
 }

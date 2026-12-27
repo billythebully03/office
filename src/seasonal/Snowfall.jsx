@@ -309,6 +309,7 @@ export function Snowfall({ barRef }) {
     }
 
     const onDown = (event) => {
+      if (event.target?.closest?.('button, input, .mentionPicker, .selectableLine')) return
       if (drag || (event.pointerType === 'mouse' && event.button !== 0)) return
       const bar = getBar()
       if (!bar) return
