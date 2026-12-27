@@ -1,0 +1,78 @@
+import { ALL_AGENTS } from './agents.js'
+
+const tokenCharacter = /[\p{L}\p{N}_-]/u
+const boundary = /[\s([{:;,!?]/u
+const aliases = { bill: ['билл'], todd: ['тод'], patrick: ['patrik', 'патрик'], josy: ['jozy', 'джози'], ralph: ['ральф'] }
+
+const normalize = (value) => value.toLocaleLowerCase('ru').normalize('NFC')
+
+function keys(agent) {
+  return [agent.id, agent.name, agent.called, ...(aliases[agent.id] || [])].filter(Boolean).map(normalize)
+}
+
+export function agentForMention(value) {
+  const key = normalize(value.replace(/^@/, ''))
+  return ALL_AGENTS.find((agent) => keys(agent).includes(key)) || null
+}
+
+export function filterMentionAgents(query = '') {
+  const key = normalize(query.replace(/^@/, ''))
+  if (!key) return ALL_AGENTS
+  return ALL_AGENTS.filter((agent) => keys(agent).some((item) => item.includes(key)))
+}
+
+export function getMentionAtCaret(text, caret = text.length) {
+  const position = Math.max(0, Math.min(text.length, caret))
+  const before = text.slice(0, position)
+  const start = before.lastIndexOf('@')
+  if (start < 0 || (start > 0 && !boundary.test(text[start - 1]))) return null
+  const query = before.slice(start + 1)
+  if ([...query].some((character) => !tokenCharacter.test(character))) return null
+  let end = position
+  while (end < text.length && tokenCharacter.test(text[end])) end++
+  return { start, end, query }
+}
+
+export function insertMentionTrigger(text, start = text.length, end = start) {
+  const current = getMentionAtCaret(text, start)
+  if (current && start === end && !agentForMention(current.query)) return { text, caret: start }
+  return insertAtCaret(text, '@', start, end)
+}
+
+function insertAtCaret(text, handle, start, end) {
+  const before = text.slice(0, start)
+  const after = text.slice(end)
+  const previous = before.at(-1) || ''
+  const next = after[0] || ''
+  const leading = previous && !/[\s([{:;,!?]/u.test(previous) ? ' ' : ''
+  const trailing = next && !/[\s)\]}:;,!?]/u.test(next) ? ' ' : ''
+  return { text: before + leading + handle + trailing + after, caret: start + leading.length + handle.length }
+}
+
+export function insertMessageMention(text, handle, start = text.length, end = start) {
+  const current = getMentionAtCaret(text, start)
+  if (current && start === end) return { text: text.slice(0, current.start) + handle + text.slice(current.end), caret: current.start + handle.length }
+  return insertAtCaret(text, handle, start, end)
+}
+
+export function findMentions(text) {
+  const expression = /@([\p{L}\p{N}_-]+)/gu
+  return Array.from(text.matchAll(expression), (match) => ({ start: match.index, end: match.index + match[0].length, text: match[0], name: match[1] }))
+    .filter((mention) => mention.start === 0 || boundary.test(text[mention.start - 1]))
+}
+
+export function replaceMention(text, mention, agent) {
+  if (!mention) return { text, caret: text.length }
+  const inserted = `@${agent.id}`
+  return { text: text.slice(0, mention.start) + inserted + text.slice(mention.end), caret: mention.start + inserted.length }
+}
+
+export function resolveMentionAgent(text) {
+  const expression = /@([\p{L}\p{N}_-]+)/gu
+  for (const match of text.matchAll(expression)) {
+    if (match.index > 0 && !boundary.test(text[match.index - 1])) continue
+    const agent = agentForMention(match[1])
+    if (agent) return agent
+  }
+  return null
+}

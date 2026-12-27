@@ -190,8 +190,9 @@ export function LiquidGlass({
     const margin = 26
 
     const measure = () => {
+      const style = getComputedStyle(container)
       const rect = container.getBoundingClientRect()
-      return { width: Math.round(rect.width * 100) / 100 || 1, height: Math.round(rect.height * 100) / 100 || 1 }
+      return { width: Math.round((parseFloat(style.width) || rect.width) * 100) / 100 || 1, height: Math.round((parseFloat(style.height) || rect.height) * 100) / 100 || 1 }
     }
     const initial = measure()
     let baseW = initial.width
@@ -346,6 +347,7 @@ export function LiquidGlass({
   return (
     <div
       ref={containerRef}
+      aria-hidden="true"
       style={{
         position: 'absolute',
         top: 0,
