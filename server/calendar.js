@@ -1,9 +1,8 @@
 import { DAY_NAMES, DEFAULT_TIMEZONE } from '../src/plannerConfig.js'
 import { analyzeSchedule, DAY_WORDS } from './schedule.js'
+import { clockContext } from './clock.js'
 
-export function localDate(date = new Date(), timezone = DEFAULT_TIMEZONE) {
-  try { return new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(date) } catch { return new Intl.DateTimeFormat('en-CA', { timeZone: DEFAULT_TIMEZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).format(date) }
-}
+export function localDate(date = new Date(), timezone = DEFAULT_TIMEZONE) { return clockContext(date, timezone).today }
 
 export function dateShift(date, days) {
   const value = new Date(`${date}T12:00:00Z`)
@@ -28,8 +27,7 @@ export function toTime(minutes) {
 }
 
 function parseClock(value, referenceHour = null) {
-  const valueText = String(value).toLowerCase()
-  const match = valueText.match(/(?:^|[^\d])(\d{1,2})(?:[:.]([0-5]\d))?\s*(утра|утром|дня|днём|днем|вечера|вечером|ночи|ночью|am|pm)?(?:\b|$)/u)
+  const match = String(value).toLowerCase().match(/^(\d{1,2})(?::([0-5]\d))?\s*(утра|утром|дня|днём|днем|вечера|вечером|ночи|ночью|am|pm)?$/u)
   if (!match) return null
   let hour = Number(match[1]); const minute = Number(match[2] || 0); const period = match[3]
   if (hour > 23 || (hour === 0 && !match[2] && !period)) return null
@@ -39,67 +37,117 @@ function parseClock(value, referenceHour = null) {
     if (['am', 'утра', 'утром', 'ночи', 'ночью'].includes(period) && hour === 12) hour = 0
   } else if (hour >= 1 && hour <= 7) hour += 12
   else if (hour >= 8 && hour <= 11 && referenceHour !== null && referenceHour >= 12) hour += 12
-  if (hour === 24) hour = 0
   return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`
+}
+
+function validDate(year, month, day) {
+  if (!Number.isInteger(year) || month < 1 || month > 12 || day < 1 || day > 31) return null
+  const value = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+  const date = new Date(`${value}T12:00:00Z`)
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value ? value : null
 }
 
 export function parseDate(text, today = localDate()) {
   const value = String(text).toLowerCase().replace(/ё/g, 'е')
-  const iso = value.match(/\b(20\d{2})-(\d{2})-(\d{2})\b/)
-  if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`
-  const dotted = value.match(/\b(\d{1,2})[.\/](\d{1,2})(?:[.\/](20\d{2}))?\b/)
-  if (dotted) {
-    const day = Number(dotted[1]); const month = Number(dotted[2]); const year = dotted[3] ? Number(dotted[3]) : Number(today.slice(0, 4)) + (Number(today.slice(5, 7)) >= 11 && month <= 2 ? 1 : 0)
-    const candidate = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
-    const valid = new Date(`${candidate}T12:00:00Z`)
-    if (month >= 1 && month <= 12 && day >= 1 && day <= 31 && valid.toISOString().slice(0, 10) === candidate) return candidate
+  const iso = value.match(/(?<![\d.])(20\d{2})-(\d{2})-(\d{2})(?![\d])/u)
+  if (iso) return validDate(Number(iso[1]), Number(iso[2]), Number(iso[3]))
+  for (const match of value.matchAll(/(?<![\d.])(\d{1,2})[.\/](\d{1,2})(?:[.\/](20\d{2}))?(?![\d])/gu)) {
+    const day = Number(match[1]); const month = Number(match[2]); const prefix = value.slice(Math.max(0, match.index - 12), match.index)
+    if (match[0].includes('.') && !match[3] && /(?<![\p{L}])(?:в|во|к|с|на|около)\s*$/u.test(prefix)) continue
+    const year = match[3] ? Number(match[3]) : Number(today.slice(0, 4)) + (Number(today.slice(5, 7)) >= 11 && month <= 2 ? 1 : 0)
+    const date = validDate(year, month, day); if (date) return date
   }
   const monthNames = ['январ', 'феврал', 'март', 'апрел', 'ма', 'июн', 'июл', 'август', 'сентябр', 'октябр', 'ноябр', 'декабр']
-  const monthText = value.match(/(\d{1,2})\s+(январ\w*|феврал\w*|марта?|апрел\w*|мая|июн\w*|июл\w*|август\w*|сентябр\w*|октябр\w*|ноябр\w*|декабр\w*)/u)
-  if (monthText) { const month = monthNames.findIndex((item) => monthText[2].startsWith(item)) + 1; if (month) { const year = value.match(/(?:январ\w*|феврал\w*|марта?|апрел\w*|мая|июн\w*|июл\w*|август\w*|сентябр\w*|октябр\w*|ноябр\w*|декабр\w*)\s+(20\d{2})/iu)?.[1] || String(Number(today.slice(0, 4)) + (Number(today.slice(5, 7)) >= 11 && month <= 2 ? 1 : 0)); return `${year}-${String(month).padStart(2, '0')}-${monthText[1].padStart(2, '0')}` } }
-  if (/вчера/u.test(value)) return dateShift(today, -1)
-  if (/послезавтра/u.test(value)) return dateShift(today, 2)
-  if (/завтра/u.test(value)) return dateShift(today, 1)
-  if (/сегодня/u.test(value)) return today
-  if (/через неделю/u.test(value)) return dateShift(today, 7)
-  const inDays = value.match(/через\s+(\d{1,2})\s+дн/iu)
+  const monthText = value.match(/(?<![\d.])(\d{1,2})(?:-го|-е)?\s+(январ\w*|феврал\w*|марта?|апрел\w*|мая|июн\w*|июл\w*|август\w*|сентябр\w*|октябр\w*|ноябр\w*|декабр\w*)(?:\s+(20\d{2}))?/u)
+  if (monthText) { const month = monthNames.findIndex((item) => monthText[2].startsWith(item)) + 1; const year = Number(monthText[3] || Number(today.slice(0, 4)) + (Number(today.slice(5, 7)) >= 11 && month <= 2 ? 1 : 0)); return validDate(year, month, Number(monthText[1])) }
+  if (/(?<![\p{L}])вчера(?![\p{L}])/u.test(value)) return dateShift(today, -1)
+  if (/(?<![\p{L}])послезавтра(?![\p{L}])/u.test(value)) return dateShift(today, 2)
+  if (/(?<![\p{L}])завтра(?![\p{L}])/u.test(value)) return dateShift(today, 1)
+  if (/(?<![\p{L}])сегодня(?![\p{L}])/u.test(value)) return today
+  if (/(?<![\p{L}])через\s+неделю(?![\p{L}])/u.test(value)) return dateShift(today, 7)
+  const inDays = value.match(/(?<![\p{L}])через\s+(\d{1,2})\s+дн/iu)
   if (inDays) return dateShift(today, Number(inDays[1]))
-  const token = value.match(/(понедельник(?:а|у)?|вторник(?:а|у)?|сред[ау]|среды|четверг(?:а|у)?|пятниц[ау]|пятницы|суббот[ау]|субботы|воскресень[ея]|воскресенью|пн|вт|ср|чт|пт|сб|вс)/u)?.[1]
+  const token = value.match(/(?<![\p{L}])(понедельник(?:а|у)?|вторник(?:а|у)?|сред[ау]|среды|четверг(?:а|у)?|пятниц[ау]|пятницы|суббот[ау]|субботы|воскресень[ея]|воскресенью|пн|вт|ср|чт|пт|сб|вс)(?![\p{L}])/u)?.[1]
   if (!token) return /следующ.*недел/u.test(value) ? dateShift(today, 7) : null
   const day = DAY_WORDS[token]
   const distance = (day - weekday(today) + 7) % 7
   if (/следующ.*недел/u.test(value)) { const nextMonday = dateShift(today, 7 - weekday(today)); return dateShift(nextMonday, day) }
   if (/прошл.*недел/u.test(value)) { const lastMonday = dateShift(today, -weekday(today) - 7); return dateShift(lastMonday, day) }
+  if (/(?:следующ|ближайш|будущ)(?:ий|ую|ем|ей|его)?\s+(?:в\s+)?$/u.test(value.slice(0, value.indexOf(token)))) return dateShift(today, distance || 7)
   return dateShift(today, distance)
 }
 
-export function parseTime(text, referenceHour = null) {
+const PERIOD = 'утра|утром|дня|днем|днём|вечера|вечером|ночи|ночью|am|pm'
+const CLOCK = new RegExp(`(?<![\\p{L}\\p{N}.])(?:(в|во|на|к|с|около|после|до)\\s+)?(\\d{1,2})(?:(:|\\.)([0-5]\\d))?(?:\\s*(час(?:а|ов)?|ч|${PERIOD})(?![\\p{L}\\p{N}]))?(?![\\p{L}\\p{N}])`, 'giu')
+
+function clockCandidates(text) {
   const value = String(text).toLowerCase().replace(/ё/g, 'е')
-  const ranges = [...value.matchAll(/(?:((?:на|в|к|с|около|после|во|до))\s+)?(\d{1,2})(?::([0-5]\d)|\.([0-5]\d))?(?:\s*(час(?:а|ов)?|ч|утра|утром|дня|днем|днём|вечера|вечером|ночи|ночью|am|pm))?/gu)]
-  for (const range of ranges) {
-    const hour = Number(range[2]); if (hour > 23) continue
-    const minute = range[3] || range[4] || ''
-    if (!minute && !range[5] && /^\s*(?:январ|феврал|март|апрел|мая|июн|июл|август|сентябр|октябр|ноябр|декабр)/iu.test(value.slice(range.index + range[0].length))) continue
-    if (range[4] && !range[1] && !range[5]) continue
-    const suffix = range[5] || value.slice(range.index + range[0].length).match(/^\s*(утра|утром|дня|днем|днём|вечера|вечером|ночи|ночью|am|pm)/u)?.[1] || ''
-    const result = parseClock(`${hour}${minute ? `:${minute}` : ''} ${suffix}`, referenceHour)
-    if (result) return result
+  const candidates = []
+  for (const match of value.matchAll(CLOCK)) {
+    const [raw, prefix, digits, separator, minute, suffix] = match
+    const index = match.index + (prefix ? raw.indexOf(digits) : 0)
+    const before = value.slice(Math.max(0, index - 22), index)
+    const after = value.slice(match.index + raw.length)
+    const period = suffix && new RegExp(`^(?:${PERIOD})$`, 'u').test(suffix) ? suffix : after.match(new RegExp(`^\\s*(${PERIOD})(?![\\p{L}\\p{N}])`, 'u'))?.[1] || ''
+    if (/через\s*$|(?<![\p{L}])на\s*$|(?<![\p{L}])за\s*$/u.test(before) && /час|минут/u.test(suffix || after.trim().split(/\s/u)[0])) continue
+    if (/\d[./-]$/.test(before) || /^[./-]\d/.test(after)) continue
+    if (!separator && /^\s*(?:январ|феврал|март|апрел|мая|июн|июл|август|сентябр|октябр|ноябр|декабр)/u.test(after)) continue
+    if (separator === '.' && !prefix && !period) continue
+    if (!separator && !prefix && !suffix && !period && !/^\s*$/.test(value.slice(0, match.index)) && !/^\s*$/.test(after)) continue
+    if (!separator && !prefix && !suffix && !period && !/^\s*(?:[.!?]|$)/.test(after)) continue
+    const hour = Number(digits)
+    if (hour > 23) continue
+    candidates.push({ raw, prefix, digits, separator, minute, suffix, period, index, hour })
+  }
+  return candidates
+}
+
+export function parseTime(text, referenceHour = null) {
+  for (const item of clockCandidates(text)) {
+    if (item.separator === ':') {
+      const result = parseClock(`${item.hour}:${item.minute} ${item.period}`.trim(), referenceHour)
+      if (result) return result
+    } else if (item.separator === '.' && item.minute) {
+      const result = parseClock(`${item.hour}:${item.minute} ${item.period}`.trim(), referenceHour); if (result) return result
+    } else {
+      const hour = item.hour
+      if (hour === 0 && item.digits === '00' && !item.period) return '00:00'
+      if (hour >= 8 && hour <= 11 && !item.period && item.digits === String(hour) && (referenceHour === null || referenceHour < 12)) continue
+      const result = parseClock(`${hour} ${item.period}`.trim(), referenceHour); if (result) return result
+    }
   }
   return null
 }
 
 export function ambiguousTime(text) {
+  const item = clockCandidates(text).find((entry) => entry.hour >= 8 && entry.hour <= 11 && !entry.separator && !entry.period && entry.digits === String(entry.hour))
+  return item?.hour || null
+}
+
+export function parseTimeRange(text) {
   const value = String(text).toLowerCase().replace(/ё/g, 'е')
-  if (/\d{1,2}[:.]\d{2}|\b(?:утра|утром|дня|днем|вечера|вечером|ночи|ночью|am|pm)\b/iu.test(value)) return null
-  const match = value.match(/(?:\bв|\bво|\bна|\bк|\bс|\bоколо)\s+(8|9|10|11)(?:\s*(?:час(?:а|ов)?|ч))?(?![\d:])/iu)
-  return match ? Number(match[1]) : null
+  const range = value.match(/(?:\bс\s*)?(\d{1,2}(?::[0-5]\d)?(?:\s*(?:утра|дня|вечера|ночи))?)\s*(?:до|[-–—])\s*(\d{1,2}(?::[0-5]\d)?(?:\s*(?:утра|дня|вечера|ночи))?)/u)
+  if (!range) return null
+  const rawStart = range[1].trim(); const rawEnd = range[2].trim()
+  const start = parseTime(rawStart) || (ambiguousTime(rawStart) ? parseClock(rawStart) : null)
+  const end = parseTime(rawEnd, start ? Number(start.slice(0, 2)) : null) || (ambiguousTime(rawEnd) ? parseClock(rawEnd, start ? Number(start.slice(0, 2)) : null) : null)
+  return start && end && timeMinutes(end) > timeMinutes(start) ? { start, end } : null
+}
+
+export function relativeTime(text, clock) {
+  const match = String(text).toLowerCase().match(/(?<![\p{L}])через\s+(\d{1,3})\s*(минут(?:ы|у)?|мин|час(?:а|ов)?|ч)(?![\p{L}])/u)
+  if (!match || !clock?.now) return null
+  const amount = Number(match[1]); if (!amount) return null
+  const date = new Date(new Date(clock.now).getTime() + amount * (/час|ч/u.test(match[2]) ? 60 : 1) * 60_000)
+  const result = clockContext(date, clock.timezone)
+  return { date: result.today, start: result.time }
 }
 
 export function durationMinutes(text) {
   const value = String(text).toLowerCase().replace(/ё/g, 'е')
-  const hour = value.match(/(?:на\s+)?(\d+(?:[.,]\d+)?)\s*(?:час(?:а|ов)?|ч)(?![а-я])/u)
-  if (hour) return Math.min(480, Math.max(15, Math.round(Number(hour[1].replace(',', '.')) * 60)))
-  const minute = value.match(/(?:на\s+)?(\d+)\s*(?:минут(?:ы|у)?|мин)/u)
+  const hour = value.match(/(?:длится|длительность|продолжительность|на)\s+(\d+(?:[.,]\d+)?)\s*(?:час(?:а|ов)?|ч)(?![а-я])/u)
+  if (hour && (Number(hour[1].replace(',', '.')) <= 4 || /длит|продолжительн/u.test(hour[0]))) return Math.min(480, Math.max(15, Math.round(Number(hour[1].replace(',', '.')) * 60)))
+  const minute = value.match(/(?:длится|длительность|продолжительность|на)\s+(\d+)\s*(?:минут(?:ы|у)?|мин)/u)
   if (minute) return Math.min(480, Math.max(15, Number(minute[1])))
   return 60
 }
@@ -159,8 +207,9 @@ export function suggestTime(events, date, start, duration = 60) {
   return candidate + duration <= 23 * 60 + 59 ? toTime(candidate) : null
 }
 
-export function humanDate(date) {
-  return new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long', timeZone: 'UTC' }).format(new Date(`${date}T12:00:00Z`))
+export function humanDate(date, today = localDate()) {
+  const options = { day: 'numeric', month: 'long', timeZone: 'UTC', ...(String(date).slice(0, 4) !== String(today).slice(0, 4) ? { year: 'numeric' } : {}) }
+  return new Intl.DateTimeFormat('ru-RU', options).format(new Date(`${date}T12:00:00Z`))
 }
 
 export function weekRange(today = localDate()) {

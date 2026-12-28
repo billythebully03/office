@@ -1,10 +1,12 @@
 import { AGENT_PROFILES, AGENT_TOOLS, DAY_NAMES, DEFAULT_TIMEZONE } from '../src/plannerConfig.js'
-import { ambiguousTime, analyzeScheduleText, calendarTable, conflicts, dateShift, durationMinutes, expandedEvents, humanDate, localDate, malformedScheduleEvent, normalizeEvent, parseDate, parseTime, scheduleHeading, scheduleTable, suggestTime, timeMinutes, toTime, weekRange, weekday } from './calendar.js'
+import { ambiguousTime, analyzeScheduleText, calendarTable, conflicts, dateShift, durationMinutes, expandedEvents, humanDate, localDate, malformedScheduleEvent, normalizeEvent, parseDate, parseTime, parseTimeRange, relativeTime, scheduleHeading, scheduleTable, suggestTime, timeMinutes, toTime, weekRange, weekday } from './calendar.js'
 import { dayOverrideIntent, overrideSummary, parseDayOverride } from './dayPlan.js'
+import { clockContext, clockIntent, clockText, timezoneFor } from './clock.js'
+import { agentClauses, calendarFollowup, calendarIntent, calendarQuery, cleanSearchQuery, eventCommand, eventDetails, inferredAgents, rescheduleIntent, searchIntent } from './intent.js'
 import { WorkflowRuntime } from './workflow.js'
 import { generate, unavailableMessage } from './gemini.js'
 import { getStore, persistent } from './store.js'
-import { searchWeb } from './search.js'
+import { searchSummary, searchWeb } from './search.js'
 import { appendToolTables, renderTableTool } from './tables.js'
 import { agentAddresses, resolveMentionAgents } from '../src/mentions.js'
 
@@ -13,9 +15,7 @@ const clean = (value, length = 500) => String(value || '').trim().slice(0, lengt
 const yes = (value) => /^(да|давай|подходит|подтверждаю|верно|всё верно|все верно|сохрани|сохранить|ок|окей|ага|точно|правильно|подтвердить|всё так|все так)[!.\s]*$/iu.test(value.trim())
 const no = (value) => /^(нет|не надо|отмена|отменить|не подходит|передумал|передумала)[!.\s]*$/iu.test(value.trim())
 const normalize = (value) => String(value).toLowerCase().replace(/ё/g, 'е')
-const eventIntent = (value) => /поставь|запиши|добавь|назначь|создай|встреч|событие|напомни(?!\s+(?:мне\s+)?что)|забронируй|запланируй/u.test(normalize(value))
-const calendarIntent = (value) => /календар|расписани|что (?:у меня )?(?:на|в)|покажи (?:мо[её]|неделю)|свободн|занят/u.test(normalize(value))
-const cancelIntent = (value) => /отмен|не будет|убери|удали|перенес/u.test(normalize(value))
+const cancelIntent = (value) => /отмен|не будет|убери|удали/u.test(normalize(value))
 const memoryIntent = (value) => /запомни|не забывай|(?:^|\s)помни(?:\s|,|:|$)|я (?:работаю|учусь|живу|люблю|не люблю|предпочитаю)|мне (?:нравится|не нравится)/u.test(normalize(value))
 
 function form(kind, extra = {}) { return { kind, ...extra } }
@@ -91,14 +91,22 @@ async function snapshot(store, workspace, date) {
 }
 
 function eventTitle(text) {
-  const value = clean(text, 160)
+  const value = clean(String(text).split('\nОбщий контекст:')[0].replace(/@(?:bill|todd|patrick|josy|ralph)\b/giu, '').replace(/^\s*(?:Билл|Тод|Патрик|Джози|Ральф)\s*[,!:—–-]?\s*/iu, ''), 160)
+  const quoted = value.match(/[«"“]([^»"”]{2,75})[»"”]/u)?.[1]
+  if (quoted) return quoted.trim()
   const meeting = value.match(/встреч[ау]\s+с\s+([\p{L}\p{N}][\p{L}\p{N}\s-]{1,42}?)(?=\s+(?:на|в|во|к|с|завтра|сегодня|послезавтра|понедельник|вторник|среду|четверг|пятницу|субботу|воскресенье)(?:\s|$)|$)/iu)?.[1]
   if (meeting) return `Встреча с ${meeting.trim().slice(0, 65)}`
   const explicit = value.match(/(?:событие|занятие|урок|звонок|тренировк[ау])\s+([\p{L}\p{N}][\p{L}\p{N}\s-]{1,42}?)(?=\s+(?:на|в|во|к|с|завтра|сегодня|послезавтра|понедельник|вторник|среду|четверг|пятницу|субботу|воскресенье)(?:\s|$)|$)/iu)?.[1]
-  if (explicit) return explicit.trim().slice(0, 80)
+  if (explicit && !/^(?:сегодня|завтра|послезавтра|на|в|во|к|с)$/iu.test(explicit.trim())) return explicit.trim().slice(0, 80)
   if (/встреч/u.test(value.toLowerCase())) return 'Встреча'
-  if (/звонок/u.test(value.toLowerCase())) return 'Звонок'
+  if (/звонок|позвонить/u.test(value.toLowerCase())) return 'Звонок'
   if (/трениров/u.test(value.toLowerCase())) return 'Тренировка'
+  if (/напомни|напоминан/u.test(value.toLowerCase())) { const reminder = value.match(/напомни(?:\s+мне)?\s+(?:о\s+)?(.+?)(?=\s+(?:завтра|сегодня|послезавтра|в\s+\d|на\s+\d|через\s+\d)|$)/iu)?.[1]; if (reminder && !/^(?:что|мне)$/iu.test(reminder)) return reminder.trim().slice(0, 80) }
+  const command = value.match(/^(?:пожалуйста[, ]+)?(?:поставь|поставить|запиши|записать|добавь|добавить|назначь|создай|забронируй|запланируй|внеси|планируй|перенеси|передвинь|сдвинь)\s+(?:мне\s+)?(?:в\s+календар(?:е|ь)\s+)?(.+)$/iu)?.[1]
+  if (command) {
+    const title = command.split(/\s+(?:завтра|сегодня|послезавтра|понедельник|вторник|сред[ау]|четверг|пятниц[ау]|суббот[ау]|воскресень[ея]|через\s+\d|(?:на|в|во|к|с)\s+(?=\d|завтра|сегодня|послезавтра|следующ|понедельник|вторник|сред|четверг|пятниц|суббот|воскресен))/iu)[0].trim()
+    if (title && !/^(?:на|в|во|к|с|завтра|сегодня|послезавтра|\d)/iu.test(title)) return `${title[0].toUpperCase()}${title.slice(1)}`.slice(0, 80)
+  }
   return 'Событие'
 }
 
@@ -107,18 +115,18 @@ async function createEvent(store, workspace, args) {
   if (!date || !/^20\d{2}-\d{2}-\d{2}$/.test(date) || timeMinutes(start) === null || timeMinutes(end) === null || timeMinutes(end) <= timeMinutes(start)) return { error: 'Укажи дату и время начала и конца.' }
   const events = await store.events(); const exceptions = await store.exceptions(); const expanded = expandedEvents(events, date, date, exceptions)
   const duplicate = events.find((event) => event.active !== false && event.date === date && event.start === start && event.end === end && normalize(event.title) === normalize(args.title || 'Встреча'))
-  if (duplicate) { workspace.pending = null; await store.saveWorkspace(workspace); const table = calendarTable(expandedEvents(events, date, date, exceptions), date, date); return { event: duplicate, text: `Уже записано: ${humanDate(date)} в ${start} — ${duplicate.title.toLowerCase()}.`, table } }
+  if (duplicate) { workspace.pending = null; await store.saveWorkspace(workspace); const table = args.showTable ? calendarTable(expandedEvents(events, date, date, exceptions), date, date) : ''; return { event: duplicate, text: `Уже записано: ${humanDate(date)} в ${start} — ${duplicate.title.toLowerCase()}.`, table } }
   const collisions = conflicts(expanded, date, start, end)
   if (collisions.length) {
     const alternative = suggestTime(expanded, date, start, timeMinutes(end) - timeMinutes(start))
-    const pending = { title: args.title || 'Встреча', date, start, end, alternative, conflicts: collisions.map((entry) => ({ title: entry.title, start: entry.start, end: entry.end })) }
+    const pending = { title: args.title || 'Встреча', date, start, end, alternative, conflicts: collisions.map((entry) => ({ title: entry.title, start: entry.start, end: entry.end })), ...(args.moveFrom ? { moveFrom: args.moveFrom, sourceDate: args.sourceDate } : {}) }
     workspace.pending = pending; await store.saveWorkspace(workspace)
     return { conflict: true, pending, text: `Тут пересечение: ${humanDate(date)} в ${start} уже стоит ${collisions[0].title.toLowerCase()}. ${alternative ? `Как насчёт ${alternative}?` : 'В этот день уже плотновато — выберем другое время?'}` }
   }
   const record = { id: id(), title: args.title || 'Встреча', date, start, end, kind: 'event', source: 'assistant' }
   const [saved] = await store.addEvents([record]); const event = saved || record
-  workspace.pending = null; await store.saveWorkspace(workspace)
-  const table = calendarTable(expandedEvents(await store.events(), date, date, await store.exceptions()), date, date)
+  workspace.pending = null; workspace.lastEventId = event.id; await store.saveWorkspace(workspace)
+  const table = args.showTable ? calendarTable(expandedEvents(await store.events(), date, date, await store.exceptions()), date, date) : ''
   return { event, text: `Готово, ${humanDate(date)} в ${start} — ${event.title.toLowerCase()}.`, table }
 }
 
@@ -187,11 +195,13 @@ async function parseSchedule(text, images, env) {
   return { events: merged, freeDays, unresolved: local.unresolved, note: clean(response.data?.note, 160) || note, table: scheduleTable(merged, freeDays), agents: merged.length > 1 ? ['todd', 'patrick'] : ['patrick'], usage: response.usage }
 }
 
-async function calendarTool(store, workspace, name, args) {
-  if (name === 'calendar_create') return createEvent(store, workspace, args)
-  if (name === 'calendar_cancel') return cancelEvent(store, args)
-  const today = localDate(new Date(), workspace.profile?.timezone || DEFAULT_TIMEZONE)
-  const date = args.date || today; const range = args.week ? weekRange(date) : { from: date, to: date }
+async function calendarTool(store, workspace, name, args, state = {}) {
+  const clock = clockContext(state?.now || new Date(), workspace.profile?.timezone || DEFAULT_TIMEZONE)
+  if (name === 'calendar_create') { const date = args.date ? parseDate(args.date, clock.today) : null; const start = args.start && /^\d{1,2}:\d{2}$/u.test(args.start) ? args.start.padStart(5, '0') : parseTime(String(args.start || '')); const end = args.end && /^\d{1,2}:\d{2}$/u.test(args.end) ? args.end.padStart(5, '0') : parseTime(String(args.end || '')); return createEvent(store, workspace, { ...args, date, start, end }) }
+  if (name === 'calendar_cancel') { const date = args.date ? parseDate(args.date, clock.today) : null; return date ? cancelEvent(store, { ...args, date }) : { error: 'Укажи дату отмены.' } }
+  const date = args.date ? parseDate(args.date, clock.today) : clock.today
+  if (!date) return { error: 'Не удалось разобрать дату календаря. Укажи её явно.' }
+  const range = args.week ? weekRange(date) : { from: date, to: date }
   const events = await store.events(); const exceptions = await store.exceptions(); const expanded = expandedEvents(events, range.from, range.to, exceptions)
   return { date, from: range.from, to: range.to, events: expanded, table: calendarTable(expanded, range.from, range.to, workspace.freeDays || []) }
 }
@@ -208,7 +218,7 @@ function toolFallback(outputs = [], agent = '') {
     if (result.error) { messages.push(result.error); continue }
     if (output.name === 'memory_save' && result.saved) messages.push('Я запомнила.')
     if (output.name === 'memory_recall' && result.memories) messages.push(result.memories.length ? result.memories.map((entry) => entry.content).join('\n') : 'Пока я не нашла этого в памяти.')
-    if (output.name === 'web_search' && result.available && result.results?.length) messages.push(`Вот что нашёл:\n\n${result.results.map((entry) => `${entry.title}\n${entry.url}`).join('\n\n')}`)
+    if (output.name === 'web_search' && result.available && result.results?.length) messages.push(searchSummary(result))
     if (output.name === 'web_search' && result.available && !result.results?.length) messages.push('Я ничего не нашёл. Попробуй уточнить запрос.')
     if (output.name === 'read_schedule' && result.table) messages.push('Вот как я разобрал расписание.')
     if (output.name === 'calendar_check') messages.push(result.table ? (agent === 'josy' || output.agent === 'josy' ? 'Вот что я нашла в календаре.' : 'Вот что нашёл в календаре.') : result.from === result.to ? 'На этот день пока пусто.' : 'На этой неделе пока пусто.')
@@ -222,7 +232,10 @@ function agentTasks(text, requested) {
   const mentions = agentAddresses(text).filter((match) => requested.includes(match.agent))
   return requested.map((id) => {
     const index = mentions.findIndex((mention) => mention.agent === id)
-    if (index < 0) return { id, task: text }
+    if (index < 0) {
+      const parts = mentions.length ? [] : agentClauses(text, id)
+      return { id, task: parts.length ? `${parts.join('; ')}\nОбщий контекст: ${text}` : text }
+    }
     const start = mentions[index].end; const end = mentions[index + 1]?.index ?? text.length
     const segment = text.slice(start, end).replace(/^[\s,:;—–-]+|[\s,:;—–-]+$/gu, '').trim()
     return { id, task: segment && !/^(?:и|а|также|помогите|вместе)$/iu.test(segment) ? `${segment}\nОбщий контекст: ${text}` : text }
@@ -234,13 +247,14 @@ function friendlyGreeting(agent, task) {
   return ({ bill: 'Привет! Чем займёмся?', todd: 'Я здесь. Чем помочь с календарём?', patrick: 'Привет! Если есть расписание — пришли, разберу.', josy: 'Привет! Я рядом, если надо что-то запомнить.', ralph: 'Привет! Если нужно что-то проверить в сети — скажи.' })[agent] || ''
 }
 
-function fallbackAgentTools(agent, task, workspace) {
+function fallbackAgentTools(agent, task, workspace, clock = null) {
   const text = String(task || '').split('\nОбщий контекст:')[0].replace(/^\s*(?:@(?:bill|todd|patrick|josy|ralph)|Билл|Тод|Патрик|Джози|Ральф)\s*[,!:—–-]?\s*/iu, '').trim() || String(task || '')
-  if (agent === 'bill' && /найди|поищи|поиск|интернет/iu.test(text) && /календар|расписан|встреч|событи|добавь|запиши|поставь|конфликт/iu.test(text)) return [{ name: 'call_agent', args: { agent: 'ralph', task: text } }, ...(/конфликт|проверь|свободн/iu.test(text) ? [{ name: 'call_agent', args: { agent: 'josy', task: `Проверь календарь и возможные конфликты: ${text}` } }] : [])]
-  if (agent === 'todd' && /календар|расписан|свободн|занят|встреч|событи|урок|конфликт|пересеч|что .*на|покажи|добавь|запиши|поставь|назначь|создай/iu.test(text)) {
-    const today = localDate(new Date(), workspace.profile?.timezone || DEFAULT_TIMEZONE); const date = parseDate(text, today); const start = parseTime(text)
-    if (/добавь|запиши|поставь|назначь|создай/iu.test(text) && date && start) return [{ name: 'calendar_create', args: { title: eventTitle(text), date, start, end: toTime(timeMinutes(start) + durationMinutes(text)) } }]
-    if (/добавь|запиши|поставь|назначь|создай/iu.test(text) && (!date || !start)) return []
+  if (clockIntent(text)) return [{ name: 'current_time', args: {} }]
+  if (agent === 'bill' && searchIntent(text)) return [{ name: 'call_agent', args: { agent: 'ralph', task: cleanSearchQuery(text) } }, ...(/конфликт|проверь|свободн/iu.test(text) && /календар|расписан|встреч|событи/iu.test(text) ? [{ name: 'call_agent', args: { agent: 'josy', task: `Проверь календарь и возможные конфликты: ${text}` } }] : [])]
+  if (agent === 'todd' && (calendarIntent(text) || eventCommand(text) || /конфликт|пересеч|свободн|занят|встреч|событи|урок/iu.test(text))) {
+    const today = clock?.today || localDate(new Date(), workspace.profile?.timezone || DEFAULT_TIMEZONE); const details = eventDetails(text, today); const date = details.date; const start = details.start
+    if (eventCommand(text) && date && start) return [{ name: 'calendar_create', args: { title: eventTitle(text), date, start, end: details.end || toTime(timeMinutes(start) + durationMinutes(text)) } }]
+    if (eventCommand(text) && (!date || !start)) return []
     return [{ name: 'calendar_check', args: { ...(date ? { date } : {}), week: /недел/iu.test(text) || /календар|расписан/iu.test(text) && !date } }]
   }
   if (agent === 'patrick' && /расписан|занят|урок|фото/iu.test(text)) {
@@ -248,11 +262,11 @@ function fallbackAgentTools(agent, task, workspace) {
     if (parsed.events.length || parsed.freeDays.length) return [{ name: 'read_schedule', args: { text } }]
   }
   if (agent === 'josy') {
-    if (/конфликт|пересеч|свободн|календар|расписан|занят/iu.test(text)) { const today = localDate(new Date(), workspace.profile?.timezone || DEFAULT_TIMEZONE); const date = parseDate(text, today); return [{ name: 'calendar_check', args: { ...(date ? { date } : {}), week: /недел/iu.test(text) } }] }
+    if (/конфликт|пересеч|свободн|календар|расписан|занят/iu.test(text)) { const today = clock?.today || localDate(new Date(), workspace.profile?.timezone || DEFAULT_TIMEZONE); const date = parseDate(text, today); return [{ name: 'calendar_check', args: { ...(date ? { date } : {}), week: /недел/iu.test(text) } }] }
     if (/вспомни|что помнишь|что знаешь|память/iu.test(text)) return [{ name: 'memory_recall', args: { query: text.replace(/вспомни|что помнишь|что знаешь|память/giu, '').trim() } }]
     if (/запомни|не забывай|(?:^|\s)помни(?:\s|,|:|$)/iu.test(text)) { const content = text.replace(/^\s*(?:запомни|не забывай|помни)[:,\s]*/iu, '').replace(/^что\s+/iu, '').trim(); if (content) return [{ name: 'memory_save', args: { key: memoryKey(content), content } }] }
   }
-  if (agent === 'ralph' && /найди|поищи|поиск|интернет|актуальн/iu.test(text)) return [{ name: 'web_search', args: { query: text.replace(/@(?:bill|todd|patrick|josy|ralph)\b/giu, '').replace(/^\s*(?:найди|поищи|поиск)\s*(?:в интернете)?\s*[:,—-]?\s*/iu, '').trim() } }]
+  if (agent === 'ralph' && (searchIntent(text) || !/^(?:привет|здравств|как дела)/iu.test(text))) return [{ name: 'web_search', args: { query: cleanSearchQuery(text) } }]
   return []
 }
 
@@ -271,14 +285,15 @@ async function executeTool(store, workspace, name, args = {}, env, state = { dep
   if (name === 'read_schedule') { const result = await parseSchedule(clean(args.text, 4000), [], env); for (const agent of result.agents || []) addParticipant(state, agent); return result }
   if (name === 'memory_save') { const key = clean(args.key, 65) || memoryKey(args.content); const content = clean(args.content, 500); if (!content) return { error: 'Пустой факт не сохраняю.' }; await store.putMemory(key, content, args.category || 'fact'); return { saved: true, key, content } }
   if (name === 'memory_recall') return { memories: await recall(store, clean(args.query, 100)) }
-  if (name === 'web_search') return searchWeb(clean(args.query, 350), env)
-  if (name === 'calendar_check' || name === 'calendar_create' || name === 'calendar_cancel') return calendarTool(store, workspace, name, args)
+  if (name === 'web_search') return searchWeb(cleanSearchQuery(args.query), env)
+  if (name === 'current_time') { const clock = clockContext(state.now || new Date(), workspace.profile?.timezone || env.OFFICE_TIMEZONE || DEFAULT_TIMEZONE); return { ...clock, text: clockText(clock) } }
+  if (name === 'calendar_check' || name === 'calendar_create' || name === 'calendar_cancel') return calendarTool(store, workspace, name, args, state)
   if (name === 'call_agent' && AGENT_PROFILES[args.agent]) {
     if (state.depth >= 2 || state.trail.includes(args.agent)) return { error: 'Этот специалист уже участвует в задаче.' }
     addParticipant(state, args.agent)
-    const context = { today: localDate(new Date(), workspace.profile?.timezone || DEFAULT_TIMEZONE), timezone: workspace.profile?.timezone || DEFAULT_TIMEZONE, team: state.participants.map((agent) => AGENT_PROFILES[agent].name).join(', ') }
+    const context = { ...clockContext(state.now || new Date(), workspace.profile?.timezone || DEFAULT_TIMEZONE), team: state.participants.map((agent) => AGENT_PROFILES[agent].name).join(', ') }
     const result = await generate({ agent: args.agent, prompt: `Коллега попросил помочь: ${clean(args.task, 1000)}. Отвечай коротко и по делу. Если нужны другие специалисты или инструменты — действительно используй их, но не вызывай самого себя.`, tools: true, context, env })
-    const fallbackCalls = result.unavailable ? fallbackAgentTools(args.agent, args.task, workspace) : []
+    const fallbackCalls = result.unavailable ? fallbackAgentTools(args.agent, args.task, workspace, context) : []
     if (result.unavailable && !fallbackCalls.length) return { agent: args.agent, text: args.agent === 'patrick' && /расписан|фото/iu.test(args.task) ? 'Пришли фото или напиши дни и время — я разберу.' : friendlyGreeting(args.agent, args.task) || unavailableMessage(result), unavailable: true, usage: result.usage }
     const calls = result.unavailable ? fallbackCalls : result.calls || []
     const outputs = calls.length ? await executeCalls(store, workspace, calls, env, { ...state, agent: args.agent, depth: state.depth + 1, trail: [...state.trail, args.agent] }) : []
@@ -289,13 +304,13 @@ async function executeTool(store, workspace, name, args = {}, env, state = { dep
   return { error: 'Этот инструмент сейчас недоступен.' }
 }
 
-async function generalReply(store, workspace, text, images, env) {
-  const today = localDate(new Date(), workspace.profile?.timezone || DEFAULT_TIMEZONE)
+async function generalReply(store, workspace, text, images, env, now = new Date()) {
+  const clock = clockContext(now, workspace.profile?.timezone || env.OFFICE_TIMEZONE || DEFAULT_TIMEZONE)
   const requested = resolveMentionAgents(text).map((agent) => agent.id)
   const agent = requested[0] || 'bill'
   const history = (await store.messages(6)).map((entry) => ({ role: entry.role === 'agent' ? 'model' : 'user', parts: [{ text: entry.text }] }))
   const relevant = await recall(store, text)
-  const context = { today, timezone: workspace.profile?.timezone || DEFAULT_TIMEZONE, memory: [workspace.profile?.name ? `Имя: ${workspace.profile.name}` : '', workspace.profile?.about ? `О пользователе: ${workspace.profile.about}` : '', ...relevant.map((entry) => entry.content)].filter(Boolean).join('; '), extra: 'Билл объединяет команду. Если пользователь прямо обратился к специалисту, тот отвечает сам; независимые задачи можно выполнять параллельно. Не показывай технические ID и не объявляй инструменты.' }
+  const context = { ...clock, memory: [workspace.profile?.name ? `Имя: ${workspace.profile.name}` : '', workspace.profile?.about ? `О пользователе: ${workspace.profile.about}` : '', ...relevant.map((entry) => entry.content)].filter(Boolean).join('; '), extra: 'Билл объединяет команду. Если пользователь прямо обратился к специалисту, тот отвечает сам; независимые задачи можно выполнять параллельно. Не показывай технические ID и не объявляй инструменты. Для текущего времени используй переданные часы или инструмент; не вычисляй дату по памяти.' }
   if (requested.length > 1) {
     const state = { depth: 0, trail: ['bill'], participants: [...requested] }
     const tasks = agentTasks(text, requested).filter((entry) => entry.id !== 'bill')
@@ -307,14 +322,14 @@ async function generalReply(store, workspace, text, images, env) {
   const response = await generate({ agent, prompt: text, history, tools: true, context, env })
   if (response.unavailable) {
     if (requested.length) {
-      const state = { agent, depth: 0, trail: [agent], participants: [agent] }
-      const outputs = await executeCalls(store, workspace, fallbackAgentTools(agent, text, workspace), env, state)
+      const state = { agent, depth: 0, trail: [agent], participants: [agent], now }
+      const outputs = await executeCalls(store, workspace, fallbackAgentTools(agent, text, workspace, clock), env, state)
       if (outputs.length) return { agent, agents: state.participants, text: appendToolTables(toolFallback(outputs) || unavailableMessage(response), outputs), usage: sumUsage([response, ...outputs.map((output) => output.result)]) }
     }
     return { agent, agents: [agent], text: friendlyGreeting(agent, text) || unavailableMessage(response), usage: response.usage }
   }
   if (response.calls?.length) {
-    const state = { agent, depth: 0, trail: [agent], participants: requested.length ? [agent] : [] }
+    const state = { agent, depth: 0, trail: [agent], participants: requested.length ? [agent] : [], now }
     const outputs = await executeCalls(store, workspace, response.calls.filter((call) => call.name !== 'call_agent' || call.args?.agent !== agent), env, state)
     const final = await generate({ agent, prompt: `Пользователь написал: ${text}\nРезультаты: ${JSON.stringify(outputs)}\nТеперь дай короткий ответ пользователю. Не повторяй техническую структуру, не выдумывай результаты и не переписывай таблицы.`, history, context: { ...context, team: state.participants.map((id) => AGENT_PROFILES[id].name).join(', ') }, env })
     const fallback = toolFallback(outputs)
@@ -324,16 +339,77 @@ async function generalReply(store, workspace, text, images, env) {
   return { agent, agents: [agent], text: response.text || unavailableMessage(response), usage: response.usage }
 }
 
-function runtime(store, workspace, env, today) { return new WorkflowRuntime({ store, workspace, env, today, generate, executeTool, fallbackTools: fallbackAgentTools, toolFallback, agentTasks, recall }) }
-async function startWorkflow(store, workspace, text, env) { const today = localDate(new Date(), workspace.profile?.timezone || env.OFFICE_TIMEZONE || DEFAULT_TIMEZONE); const runner = runtime(store, workspace, env, today); const job = await runner.start(text, resolveMentionAgents(text).map((agent) => agent.id)); return { job: runner.snapshot(job), agent: job.participants[0] || 'bill', agents: job.participants } }
-async function completeWorkflow(store, workspace, text, env) { const today = localDate(new Date(), workspace.profile?.timezone || env.OFFICE_TIMEZONE || DEFAULT_TIMEZONE); const runner = runtime(store, workspace, env, today); let job = await runner.start(text, resolveMentionAgents(text).map((agent) => agent.id)); for (let step = 0; step < 2 && job.status === 'running'; step++) job = await runner.advance(job.id) || job; const messages = job.events.filter((event) => event.type === 'message' || event.type === 'decision').map((event) => ({ agent: event.agent, text: event.text, ...(event.form ? { form: event.form } : {}) })); const decision = job.events.findLast((event) => event.type === 'decision'); return { job: runner.snapshot(job), messages, agent: decision?.agent || job.participants[0] || 'bill', agents: job.participants, text: messages.map((entry) => entry.text).join('\n\n'), ...(decision?.form ? { form: decision.form } : {}), usage: sumUsage(job.tasks) } }
+function runtime(store, workspace, env, clock) { return new WorkflowRuntime({ store, workspace, env, clock, today: clock.today, generate, executeTool, fallbackTools: fallbackAgentTools, toolFallback, agentTasks, recall }) }
+async function startWorkflow(store, workspace, text, env, clock, requested = resolveMentionAgents(text).map((agent) => agent.id)) { const runner = runtime(store, workspace, env, clock); const job = await runner.start(text, requested); return { job: runner.snapshot(job), agent: job.participants[0] || 'bill', agents: job.participants } }
+async function completeWorkflow(store, workspace, text, env, clock, requested = resolveMentionAgents(text).map((agent) => agent.id)) { const runner = runtime(store, workspace, env, clock); let job = await runner.start(text, requested); for (let step = 0; step < 3 && job.status === 'running'; step++) job = await runner.advance(job.id) || job; const messages = job.events.filter((event) => event.type === 'message' || event.type === 'decision').map((event) => ({ agent: event.agent, text: event.text, ...(event.form ? { form: event.form } : {}) })); const decision = job.events.findLast((event) => event.type === 'decision'); return { job: runner.snapshot(job), messages, agent: decision?.agent || job.participants[0] || 'bill', agents: job.participants, text: messages.map((entry) => entry.text).join('\n\n'), ...(decision?.form ? { form: decision.form } : {}), usage: sumUsage(job.tasks) } }
 
-async function processOffice(body, env = process.env, store = getStore(env)) {
+async function directEvent(store, workspace, text, clock, body = {}) {
+  const details = eventDetails(text, clock.today); const relative = relativeTime(text, clock)
+  const draft = workspace.calendarDraft && (!workspace.calendarDraft.createdAt || new Date(clock.now).getTime() - workspace.calendarDraft.createdAt < 30 * 60_000) ? workspace.calendarDraft : null
+  const followup = !eventCommand(text) ? calendarFollowup(text, draft, clock.today) : null
+  if (followup?.cancel) { workspace.calendarDraft = null; await store.saveWorkspace(workspace); return { agent: 'todd', text: 'Окей, ничего не записываю.' } }
+  const title = eventCommand(text) ? eventTitle(text) : followup?.title || draft?.title || eventTitle(text)
+  let date = relative?.date || details.date || followup?.date || (eventCommand(text) ? null : draft?.date)
+  let start = relative?.start || details.start || followup?.start || (eventCommand(text) ? null : draft?.start)
+  let end = details.end || followup?.end || (eventCommand(text) ? null : draft?.end)
+  let ambiguous = details.ambiguous || (eventCommand(text) ? null : draft?.ambiguous)
+  if (draft?.ambiguous && /^(?:утра|утром|дня|днем|днём|вечера|вечером|ночи|ночью|am|pm)(?![\p{L}])/iu.test(text.trim())) { start = parseTime(`${draft.ambiguous} ${text.trim()}`); ambiguous = null }
+  if (ambiguous && !start && draft?.ambiguous === ambiguous && /^(?:утра|утром|дня|днем|днём|вечера|вечером|ночи|ночью|am|pm)(?![\p{L}])/iu.test(text.trim())) { start = parseTime(`${ambiguous} ${text.trim()}`); ambiguous = null }
+  if (!date || !start && !ambiguous) {
+    workspace.calendarDraft = { title, date: date || null, start: start || null, end: end || null, ambiguous: ambiguous || null, missing: !date ? 'date' : 'time', createdAt: new Date(clock.now).getTime() }
+    if (date) workspace.lastCalendarDate = date
+    await store.saveWorkspace(workspace)
+    return { agent: 'todd', text: !date ? 'На какой день ставим?' : 'Во сколько ставим?' }
+  }
+  if (ambiguous && !start) {
+    workspace.calendarDraft = { title, date, start: null, end, ambiguous, missing: 'time', createdAt: new Date(clock.now).getTime() }; workspace.lastCalendarDate = date; await store.saveWorkspace(workspace)
+    return { agent: 'todd', text: `Уточни: ${ambiguous}:00 утра или ${ambiguous + 12}:00? Не хочу записать не в то время.` }
+  }
+  workspace.calendarDraft = null; workspace.lastCalendarDate = date; await store.saveWorkspace(workspace)
+  const result = await createEvent(store, workspace, { title, date, start, end: end || toTime(timeMinutes(start) + durationMinutes(text)), showTable: /покажи|выведи|таблиц/iu.test(text) })
+  return { agent: 'todd', text: appendToolTables(result.text || result.error, result.table ? [{ result }] : []), form: result.conflict && result.pending?.alternative ? form('proposal', { button: `Да, в ${result.pending.alternative}`, edit: 'Другое время' }) : null }
+}
+
+async function moveEvent(store, workspace, text, clock) {
+  const targetText = text.match(/(?<![\p{L}])на\s+(.+)$/iu)?.[1] || text
+  const sourceText = text.match(/(?<![\p{L}])с\s+(.+?)\s+на\s+/iu)?.[1] || ''
+  const sourceDate = parseDate(sourceText, clock.today)
+  const target = eventDetails(targetText, clock.today); const relative = relativeTime(targetText, clock)
+  const date = relative?.date || target.date; const start = relative?.start || target.start
+  const events = await store.events(); const requestedTitle = eventTitle(text); const generic = /^(?:Встреча|Событие|Занятие)$/u.test(requestedTitle)
+  const old = events.find((entry) => entry.id === workspace.lastEventId && entry.active !== false) || (generic ? null : events.find((entry) => entry.active !== false && normalize(entry.title).includes(normalize(requestedTitle))))
+  if (!old) { const matches = events.filter((entry) => entry.active !== false && entry.date && (!generic || entry.kind === 'event')); if (matches.length === 1) return moveEventRecord(store, workspace, matches[0], date, start, target.end, sourceDate); return { agent: 'todd', text: 'Какое событие переносим? Напиши название или дату, чтобы не изменить не то.' } }
+  return moveEventRecord(store, workspace, old, date, start, target.end, sourceDate)
+}
+
+async function moveEventRecord(store, workspace, old, date, start, end, sourceDate) {
+  if (!date || !start) return { agent: 'todd', text: !date ? 'На какой день переносим?' : 'Во сколько переносим?' }
+  if (!old.date && !sourceDate) return { agent: 'todd', text: 'На какую дату отменяем обычное занятие? Остальные недели менять не буду.' }
+  const duration = timeMinutes(old.end) - timeMinutes(old.start)
+  const result = await createEvent(store, workspace, { title: old.title, date, start, end: end || toTime(timeMinutes(start) + duration) })
+  if (result.conflict) { if (result.pending) { workspace.pending = { ...result.pending, moveFrom: old.id, sourceDate: old.date || sourceDate }; await store.saveWorkspace(workspace) } return { agent: 'todd', text: result.text, form: result.pending?.alternative ? form('proposal', { button: `Да, в ${result.pending.alternative}`, edit: 'Другое время' }) : null } }
+  if (result.event?.id === old.id) return { agent: 'todd', text: `Уже записано: ${humanDate(date)} в ${start} — ${old.title.toLowerCase()}.` }
+  if (result.event && result.event.id !== old.id) { if (old.date) await store.updateEvent(old.id, { active: false }); else await store.addException({ event_id: old.id, date: sourceDate, title: old.title }); workspace.lastEventId = result.event.id; await store.saveWorkspace(workspace) }
+  return { agent: 'todd', text: `Перенёс: ${humanDate(date)} в ${start} — ${old.title.toLowerCase()}.` }
+}
+
+async function directSearch(store, workspace, text, env, clock) {
+  const query = cleanSearchQuery(text); const result = await searchWeb(query || text, env)
+  if (!result.available) return { agent: 'ralph', text: result.message }
+  if (!result.results?.length) return { agent: 'ralph', text: 'Я ничего не нашёл. Попробуй уточнить запрос.' }
+  const sources = searchSummary(result)
+  if (!env.GEMINI_API_KEY && !env.GOOGLE_API_KEY && !env.GROQ_API_KEY) return { agent: 'ralph', text: sources }
+  const reply = await generate({ agent: 'ralph', prompt: `Пользователь просил: ${text}\nРезультаты поиска: ${JSON.stringify(result.results)}\nОтветь коротко по существу. Используй только эти результаты, не придумывай факты и не утверждай, что проверил то, чего нет в источниках. Укажи конкретные ссылки рядом с фактами; если источники не дают ответа, скажи об этом.`, context: { ...clock }, env })
+  const output = reply.text && !reply.unavailable ? reply.text : sources
+  return { agent: 'ralph', text: output.includes(result.results[0]?.url) ? output : `${output}\n\n${sources}`, usage: reply.usage }
+}
+
+async function processOffice(body, env = process.env, store = getStore(env), now = new Date()) {
   const action = body?.action || 'message'
   if (action === 'status') return { configured: Boolean(env.GEMINI_API_KEY || env.GOOGLE_API_KEY || env.GROQ_API_KEY), persistent: persistent(env), search: Boolean(env.TAVILY_API_KEY) }
-  const workspace = await store.workspace(); const today = localDate(new Date(), workspace.profile?.timezone || env.OFFICE_TIMEZONE || DEFAULT_TIMEZONE)
-  if (action === 'start') { const runner = runtime(store, workspace, env, today); const job = await store.job(); return { ...greeting(workspace), ...(job && ['running', 'waiting'].includes(job.status) ? { job: runner.snapshot(job) } : {}), onboarding: workspace.onboarding?.step !== 'done', persistent: persistent(env), configured: Boolean(env.GEMINI_API_KEY || env.GOOGLE_API_KEY || env.GROQ_API_KEY) } }
-  if (action === 'advance' || action === 'decision') { const runner = runtime(store, workspace, env, today); const job = action === 'decision' ? await runner.decide(body.jobId, body.choice, clean(body.text, 4000)) : await runner.advance(body.jobId); return { job: runner.snapshot(job) } }
+  const workspace = await store.workspace(); const clock = clockContext(now, workspace.profile?.timezone || env.OFFICE_TIMEZONE || DEFAULT_TIMEZONE); const today = clock.today
+  if (action === 'start') { const runner = runtime(store, workspace, env, clock); const job = await store.job(); return { ...greeting(workspace), ...(job && ['running', 'waiting'].includes(job.status) ? { job: runner.snapshot(job) } : {}), history: workspace.onboarding?.step === 'done' ? await store.messages(30) : [], onboarding: workspace.onboarding?.step !== 'done', persistent: persistent(env), configured: Boolean(env.GEMINI_API_KEY || env.GOOGLE_API_KEY || env.GROQ_API_KEY) } }
+  if (action === 'advance' || action === 'decision') { const runner = runtime(store, workspace, env, clock); const job = action === 'decision' ? await runner.decide(body.jobId, body.choice, clean(body.text, 4000)) : await runner.advance(body.jobId); return { job: runner.snapshot(job) } }
   const text = clean(body?.text, 4000); const images = (body?.images || []).filter((image) => image && ['image/jpeg', 'image/png', 'image/webp'].includes(image.mimeType) && typeof image.data === 'string' && image.data.length < 2_800_000).slice(0, 3)
   const step = workspace.onboarding?.step || 'name'
   if (step === 'name') {
@@ -376,29 +452,44 @@ async function processOffice(body, env = process.env, store = getStore(env)) {
     if (no(text) || body?.choice === 'edit') { workspace.pending = null; await store.saveWorkspace(workspace); return { agent: 'todd', text: 'Окей, пока ничего не меняю. Напиши, что поправить в этом дне.', form: null } }
   }
   if (dayOverrideIntent(text)) {
-    const plan = parseDayOverride(text, today)
-    const explicit = /\b20\d{2}-\d{2}-\d{2}\b|\b\d{1,2}[./]\d{1,2}(?:[./]20\d{2})?\b|\d{1,2}\s+(?:январ|феврал|март|апрел|мая|июн|июл|август|сентябр|октябр|ноябр|декабр)/iu.test(text)
+    let plan = parseDayOverride(text, today)
     const contextual = workspace.pending?.plan?.date || workspace.pending?.date || workspace.lastCalendarDate
-    if (plan && !explicit && /не совсем|не так|нет,|не верно/iu.test(text) && contextual && Math.abs((new Date(`${contextual}T12:00:00Z`) - new Date(`${today}T12:00:00Z`)) / 86400000) <= 7) { plan.date = contextual; for (const event of plan.events) event.date = contextual }
+    if (!plan && /не совсем|не так|нет,|не верно/iu.test(text) && contextual && Math.abs((new Date(`${contextual}T12:00:00Z`) - new Date(`${today}T12:00:00Z`)) / 86400000) <= 7) plan = parseDayOverride(text, today, contextual)
     if (plan?.events.length) { workspace.pending = { type: 'override', plan }; workspace.lastCalendarDate = plan.date; await store.saveWorkspace(workspace); return overrideProposal(plan) }
     return { agent: 'todd', text: 'Понял, день будет другим. Напиши дату и порядок событий; время укажи там, где оно известно, остальное не буду угадывать.' }
   }
+  const requested = resolveMentionAgents(text).map((agent) => agent.id)
+  const inferred = inferredAgents(text)
+  if (clockIntent(text) && inferred.length <= 1) return { agent: requested[0] || 'bill', text: clockText(clock) }
+  if (requested.length > 1 && body?.workflow) return startWorkflow(store, workspace, text, env, clock, requested)
+  if (requested.length > 1) return completeWorkflow(store, workspace, text, env, clock, requested)
+  if (inferred.length > 1) {
+    const team = [...new Set([...requested, ...inferred])]
+    if (body?.workflow) return startWorkflow(store, workspace, text, env, clock, team)
+    return completeWorkflow(store, workspace, text, env, clock, team)
+  }
+  if (searchIntent(text) && !eventCommand(text) && !calendarQuery(text)) {
+    if (body?.workflow) return startWorkflow(store, workspace, text, env, clock, requested.length ? requested : ['ralph'])
+    return directSearch(store, workspace, text, env, clock)
+  }
+  if (body?.search && !eventCommand(text) && !calendarIntent(text)) {
+    if (body?.workflow) return startWorkflow(store, workspace, text, env, clock, ['ralph'])
+    return directSearch(store, workspace, text, env, clock)
+  }
+  const draft = workspace.calendarDraft && (!workspace.calendarDraft.createdAt || new Date(clock.now).getTime() - workspace.calendarDraft.createdAt < 30 * 60_000) ? workspace.calendarDraft : null
+  if (draft && !eventCommand(text) && calendarFollowup(text, draft, today)) return directEvent(store, workspace, text, clock, body)
   const explicitSchedule = analyzeScheduleText(text)
-  const eventCommand = /^(?:поставь|запиши|добавь|назначь|создай|напомни|забронируй|запланируй)(?:\s|$)/iu.test(text)
-  const calendarQuery = /^(?:покажи|что|какое|какие|есть ли|сколько|выведи)(?:\s|$)/iu.test(text)
-  if ((explicitSchedule.events.length || explicitSchedule.freeDays.length) && !cancelIntent(text) && !calendarQuery && (!eventCommand || /расписан/iu.test(text) && !/встреч|событи/iu.test(text))) {
+  if ((explicitSchedule.events.length || explicitSchedule.freeDays.length) && !cancelIntent(text) && !calendarQuery(text) && !eventCommand(text) && !/встреч|событи|напомни|звонок|трениров/u.test(normalize(text)) && (/расписан|кажд|по будням|по выходным|работаю|учусь|занят|урок/u.test(normalize(text)) || /\d{1,2}:\d{2}\s*[–—-]\s*\d{1,2}:\d{2}/u.test(text))) {
     workspace.draft = explicitSchedule.events; workspace.draftFreeDays = explicitSchedule.freeDays; workspace.onboarding.step = 'review'; await store.saveWorkspace(workspace)
     const review = reviewMessage(explicitSchedule.events, explicitSchedule.unresolved.length ? `Не нашёл время для: ${explicitSchedule.unresolved.map((day) => DAY_NAMES[day]).join(', ')}.` : '', explicitSchedule.freeDays)
     const requested = resolveMentionAgents(text).map((agent) => agent.id)
     return { ...review, ...(requested.length > 1 ? { agents: [...new Set([...requested, ...(review.agents || [])])] } : {}), onboarding: true, update: false }
   }
-  if (resolveMentionAgents(text).length > 1 && body?.workflow) return startWorkflow(store, workspace, text, env)
-  if (resolveMentionAgents(text).length > 1) return completeWorkflow(store, workspace, text, env)
-  if (body?.workflow && /найди|поищи|поиск|в интернете/iu.test(text) && (eventIntent(text) || calendarIntent(text))) return startWorkflow(store, workspace, text, env)
+  if (body?.workflow && searchIntent(text) && (eventCommand(text) || calendarIntent(text))) return startWorkflow(store, workspace, text, env, clock, requested.length ? requested : ['ralph', 'todd'])
   if (workspace.pending) {
     if (yes(text) || body?.choice === 'confirm' || parseTime(text, Number(workspace.pending.start.slice(0, 2)))) {
       const chosen = parseTime(text, Number(workspace.pending.start.slice(0, 2))) || workspace.pending.alternative
-      if (chosen) { const duration = timeMinutes(workspace.pending.end) - timeMinutes(workspace.pending.start); const result = await createEvent(store, workspace, { ...workspace.pending, start: chosen, end: toTime(timeMinutes(chosen) + duration) }); return { agent: 'todd', text: appendToolTables(result.conflict ? result.text : `Вы подтвердили действие. ${result.text}`, result.table ? [{ result }] : []), form: result.conflict && result.pending?.alternative ? form('proposal', { button: `Да, в ${result.pending.alternative}`, edit: 'Другое время' }) : null } }
+      if (chosen) { const previous = workspace.pending; const duration = timeMinutes(previous.end) - timeMinutes(previous.start); const result = await createEvent(store, workspace, { ...previous, start: chosen, end: toTime(timeMinutes(chosen) + duration) }); if (result.event && previous.moveFrom && previous.moveFrom !== result.event.id) { const old = (await store.events()).find((entry) => entry.id === previous.moveFrom); if (old?.date) await store.updateEvent(old.id, { active: false }); else if (old && previous.sourceDate) await store.addException({ event_id: old.id, date: previous.sourceDate, title: old.title }) } return { agent: 'todd', text: appendToolTables(result.conflict ? result.text : `Вы подтвердили действие. ${result.text}`, result.table ? [{ result }] : []), form: result.conflict && result.pending?.alternative ? form('proposal', { button: `Да, в ${result.pending.alternative}`, edit: 'Другое время' }) : null } }
     }
     if (no(text) || body?.choice === 'edit') { workspace.pending = null; await store.saveWorkspace(workspace); return { agent: 'todd', text: 'Окей. Какое время тебе подходит?' } }
   }
@@ -414,14 +505,8 @@ async function processOffice(body, env = process.env, store = getStore(env)) {
     if (!result.event) return { agent: 'todd', text: 'На этот день у меня такого события нет. Уточни название или время.' }
     return { agent: 'todd', text: result.text }
   }
-  if (eventIntent(text)) {
-    const date = parseDate(text, today); const start = parseTime(text); const ambiguous = ambiguousTime(text)
-    if (!date || !start) return { agent: 'todd', text: !date ? 'На какой день ставим?' : 'Во сколько ставим?' }
-    workspace.lastCalendarDate = date; await store.saveWorkspace(workspace)
-    if (ambiguous) return { agent: 'todd', text: `Уточни: ${ambiguous}:00 утра или ${ambiguous + 12}:00? Не хочу записать не в то время.` }
-    const duration = durationMinutes(text); const result = await createEvent(store, workspace, { title: eventTitle(text), date, start, end: toTime(timeMinutes(start) + duration) })
-    return { agent: 'todd', text: appendToolTables(result.text || result.error, result.table ? [{ result }] : []), form: result.conflict && result.pending?.alternative ? form('proposal', { button: `Да, в ${result.pending.alternative}`, edit: 'Другое время' }) : null }
-  }
+  if (rescheduleIntent(text)) return moveEvent(store, workspace, text, clock)
+  if (eventCommand(text)) return directEvent(store, workspace, text, clock, body)
   if (calendarIntent(text)) {
     const explicitDate = parseDate(text, today); const baseDate = explicitDate || today; const date = /следующ.*недел/iu.test(text) && !explicitDate ? dateShift(baseDate, 7) : baseDate; if (explicitDate) { workspace.lastCalendarDate = date; await store.saveWorkspace(workspace) } const namedDay = /понедельник|вторник|сред[ау]|четверг|пятниц|суббот|воскресен/iu.test(text); const range = /недел/iu.test(text) && !namedDay || /расписан/iu.test(text) && !explicitDate ? weekRange(date) : { from: date, to: date }; const events = await store.events(); const exceptions = await store.exceptions(); const expanded = expandedEvents(events, range.from, range.to, exceptions); const table = calendarTable(expanded, range.from, range.to, workspace.freeDays || [])
     const legacy = events.some(malformedScheduleEvent) ? ' Старую запись, которую раньше разобрал неверно, не учитываю. Пришли расписание ещё раз — обновлю его.' : ''
@@ -434,19 +519,18 @@ async function processOffice(body, env = process.env, store = getStore(env)) {
     await store.putMemory(memoryKey(content), content, 'fact')
     return { agent: 'josy', text: 'Я запомнила. Когда это понадобится, вспомню.' }
   }
-  if (body?.workflow && /найди|поищи|поиск|в интернете/iu.test(text) && /@?ralph|ральф|найди|поищи|в интернете|поиск/iu.test(text)) return startWorkflow(store, workspace, resolveMentionAgents(text).some((agent) => agent.id === 'ralph') ? text : `${text} @ralph`, env)
-  if (/найди|поищи|поиск|в интернете|сейчас|актуальн/iu.test(text) && /@?ralph|ральф|найди|поищи|в интернете|поиск/iu.test(text)) { const query = text.replace(/@(?:bill|todd|patrick|josy|ralph)\b/giu, '').replace(/^\s*(?:найди|поищи|поиск)\s*(?:в интернете)?\s*[:,—-]?\s*/iu, '').trim(); const results = await searchWeb(query || text, env); if (!results.available) return { agent: 'ralph', text: results.message }; if (!results.results?.length) return { agent: 'ralph', text: 'Ничего не нашёл. Попробуй уточнить запрос.' }; const sources = results.results.map((entry) => `${entry.title}\n${entry.url}`).join('\n\n'); if (!env.GEMINI_API_KEY && !env.GOOGLE_API_KEY && !env.GROQ_API_KEY) return { agent: 'ralph', text: `Вот что нашёл:\n\n${sources}` }; const reply = await generalReply(store, workspace, `${text}\nРезультаты поиска: ${JSON.stringify(results.results)}`, [], env); return { ...reply, agent: 'ralph', text: reply.text && !reply.text.includes(results.results[0]?.url) ? `${reply.text}\n\n${sources}` : reply.text || sources } }
-  if (body?.workflow) return startWorkflow(store, workspace, text, env)
-  return generalReply(store, workspace, text, images, env)
+  if (searchIntent(text)) { if (body?.workflow) return startWorkflow(store, workspace, text, env, clock, requested.length ? requested : ['ralph']); return directSearch(store, workspace, text, env, clock) }
+  if (body?.workflow) return startWorkflow(store, workspace, text, env, clock, requested)
+  return generalReply(store, workspace, text, images, env, now)
 }
 
-export async function handleOffice(body, env = process.env, store = getStore(env)) {
-  const result = await processOffice(body, env, store)
-  if ((body?.action || 'message') === 'message' && body.text && !result.onboarding && !result.update) {
-    await store.addMessage({ role: 'user', text: clean(body.text, 4000) })
-    if (result.text && !result.job) await store.addMessage({ role: 'agent', text: result.text, agent: result.agent })
+export async function handleOffice(body, env = process.env, store = getStore(env), now = new Date()) {
+  const started = Date.now(); const result = await processOffice(body, env, store, now)
+  if ((body?.action || 'message') === 'message' && (body.text || body.choice) && !result.onboarding && !result.update) {
+    if (body.text) await store.addMessage({ role: 'user', text: clean(body.text, 4000) })
+    if (result.text && !result.job) { result.durationMs = Math.max(0, Date.now() - started); result.messageId = id(); await store.addMessage({ id: result.messageId, role: 'agent', text: result.text, agent: result.agent, durationMs: result.durationMs }) }
   }
-  if (result.job?.events?.length) for (const event of result.job.events) if (event.type === 'message' && event.text && event.seq > Number(body?.since || 0)) await store.addMessage({ id: event.id, role: 'agent', text: event.text, agent: event.agent })
+  if (result.job?.events?.length) for (const event of result.job.events) if (['message', 'decision', 'comment'].includes(event.type) && event.text && event.seq > Number(body?.since || 0)) await store.addMessage({ id: event.id, role: 'agent', text: event.text, agent: event.agent, durationMs: event.durationMs })
   if (!result.job && result.text && !result.messages) result.messages = [{ agent: result.agent || 'bill', text: result.text, ...(result.form ? { form: result.form } : {}) }]
   return result
 }

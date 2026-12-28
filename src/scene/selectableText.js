@@ -1,4 +1,4 @@
-import { findMentions } from '../mentions.js'
+import { findLinks, findMentions } from '../mentions.js'
 import { isStripedTableRow } from './markdownLayout.js'
 
 const caches = new WeakMap()
@@ -26,6 +26,8 @@ function renderLine(element, line) {
   const signature = JSON.stringify(parts.map(({ text, bold, italic }) => [text, Boolean(bold), Boolean(italic)]))
   if (element.dataset.text === text && element.dataset.parts === signature) return
   const mentions = findMentions(text)
+  const links = findLinks(text)
+  const markers = [...mentions, ...links].sort((a, b) => a.start - b.start)
   const fragment = document.createDocumentFragment()
   let offset = 0
   for (const part of parts) {
@@ -33,19 +35,20 @@ function renderLine(element, line) {
     let cursor = 0
     while (cursor < part.text.length) {
       const absolute = offset + cursor
-      const mention = mentions.find((item) => absolute >= item.start && absolute < item.end)
-      if (!mention) {
-        const next = mentions.find((item) => item.start >= absolute)
+      const marker = markers.find((item) => absolute >= item.start && absolute < item.end)
+      if (!marker) {
+        const next = markers.find((item) => item.start >= absolute)
         const end = next ? Math.min(part.text.length, next.start - offset) : part.text.length
         wrapper.append(document.createTextNode(part.text.slice(cursor, end)))
         cursor = end
       } else {
-        const end = Math.min(part.text.length, mention.end - offset)
+        const end = Math.min(part.text.length, marker.end - offset)
         const link = document.createElement('a')
-        link.className = 'messageMention'
-        link.href = '#'
+        link.className = marker.url ? 'messageLink' : 'messageMention'
+        link.href = marker.url || '#'
         link.draggable = false
-        link.dataset.mention = mention.text
+        if (marker.url) { link.target = '_blank'; link.rel = 'noopener noreferrer' }
+        else link.dataset.mention = marker.text
         link.textContent = part.text.slice(cursor, end)
         wrapper.append(link)
         cursor = end
@@ -124,6 +127,30 @@ function renderTable(node, entry, onScroll) {
   while (node.children.length > entry.rows.length) node.lastElementChild.remove()
 }
 
+function renderActions(node, entry) {
+  node.classList.add('messageActions')
+  node.style.left = `${entry.x}px`
+  node.style.top = `${entry.y}px`
+  node.style.width = `${entry.width}px`
+  node.style.height = `${entry.height}px`
+  for (const [index, action] of entry.actions.entries()) {
+    let button = node.children[index]
+    if (!button) { button = document.createElement('button'); button.type = 'button'; button.className = 'messageAction'; node.append(button) }
+    button.dataset.action = action.kind
+    button.dataset.messageId = entry.messageId
+    button.style.left = `${action.x}px`
+    button.style.top = '0px'
+    button.style.width = `${action.width}px`
+    button.style.height = `${action.height}px`
+    const label = action.kind === 'like' ? (entry.liked ? 'Убрать лайк' : 'Нравится') : action.kind === 'copy' ? 'Копировать' : 'Переслать'
+    button.setAttribute('aria-label', label)
+    button.title = label
+    if (action.kind === 'like') button.setAttribute('aria-pressed', String(Boolean(entry.liked)))
+    else button.removeAttribute('aria-pressed')
+  }
+  while (node.children.length > entry.actions.length) node.lastElementChild.remove()
+}
+
 export function syncSelectableText(layer, entries, scrollTop, onTableScroll) {
   if (!layer) return
   layer.style.transform = `translateY(${-scrollTop}px)`
@@ -147,7 +174,7 @@ export function syncSelectableText(layer, entries, scrollTop, onTableScroll) {
       cache.nodes.set(entry.id, node)
     }
     if (layer.children[position] !== node) layer.insertBefore(node, layer.children[position] || null)
-    if (node.dataset.role !== entry.role) node.dataset.role = entry.role
+    if (node.dataset.role !== entry.role) { node.replaceChildren(); node.classList.remove('markdownTableText', 'messageActions'); node.dataset.role = entry.role }
     if (entry.messageId) node.dataset.messageId = entry.messageId
     if (entry.agent) node.dataset.agent = entry.agent
     if (entry.role === 'status') node.setAttribute('aria-hidden', 'true')
@@ -159,7 +186,11 @@ export function syncSelectableText(layer, entries, scrollTop, onTableScroll) {
       renderTable(node, entry, onTableScroll)
       continue
     }
-    node.classList.remove('markdownTableText')
+    if (entry.role === 'actions') {
+      renderActions(node, entry)
+      continue
+    }
+    node.classList.remove('markdownTableText', 'messageActions')
     node.removeAttribute('role')
     node.removeAttribute('aria-colcount')
     node.removeAttribute('aria-rowcount')

@@ -201,12 +201,14 @@ img {
 }
 
 .selectableLine::selection,
-.messageMention::selection {
+.messageMention::selection,
+.messageLink::selection {
   color: transparent;
   background: rgba(157, 182, 220, 0.34);
 }
 
-.messageMention {
+.messageMention,
+.messageLink {
   color: transparent;
   text-decoration: none;
   cursor: pointer;
@@ -216,7 +218,8 @@ img {
   user-select: text;
 }
 
-.messageMention:focus-visible {
+.messageMention:focus-visible,
+.messageLink:focus-visible {
   outline: 1px solid rgba(255, 255, 255, 0.6);
   outline-offset: 3px;
   border-radius: 2px;
@@ -231,6 +234,11 @@ img {
 .markdownTableText:focus-visible { outline: 1px solid rgba(255,255,255,.4); outline-offset: 3px; border-radius: 10px; }
 .markdownTableRow { position: absolute; left: 0; width: 100%; pointer-events: none; }
 .markdownTableCell { position: absolute; top: 0; pointer-events: none; }
+
+.messageActions { position: absolute; pointer-events: none; }
+.messageAction { position: absolute; display: block; padding: 0; border: 0; border-radius: 10px; background: transparent; color: transparent; cursor: pointer; pointer-events: auto; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+.messageAction:hover { background: rgba(255,255,255,.055); }
+.messageAction:focus-visible { outline: 1px solid rgba(255,255,255,.65); outline-offset: 1px; background: rgba(255,255,255,.08); }
 
 .emptyGreeting p,
 .nameText,

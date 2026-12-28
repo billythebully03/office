@@ -19,7 +19,7 @@ export class MemoryStore {
   async memories() { return structuredClone(this._memories) }
   async putMemory(key, content, category = 'fact') { const previous = this._memories.find((entry) => entry.key === key); if (previous) { previous.content = content; previous.category = category; previous.updated_at = new Date().toISOString(); return previous } const item = { id: randomUUID(), key, content, category, updated_at: new Date().toISOString() }; this._memories.push(item); return item }
   async messages(limit = 8) { return structuredClone(this._messages.slice(-limit)) }
-  async addMessage(message) { if (message.id && this._messages.some((entry) => entry.id === message.id)) return; this._messages.push({ ...message, id: message.id || randomUUID(), created_at: new Date().toISOString() }); if (this._messages.length > 250) this._messages.splice(0, this._messages.length - 250) }
+  async addMessage(message) { if (message.id && this._messages.some((entry) => entry.id === message.id)) return; const last = this._messages.at(-1)?.created_at; const at = Math.max(Date.now(), last ? new Date(last).getTime() + 1 : 0); this._messages.push({ ...message, id: message.id || randomUUID(), created_at: new Date(at).toISOString() }); if (this._messages.length > 250) this._messages.splice(0, this._messages.length - 250) }
 }
 
 export class SupabaseStore {
@@ -47,8 +47,25 @@ export class SupabaseStore {
   async addException(value) { const rows = await this.request('office_exceptions', { method: 'POST', query: '?on_conflict=owner_id,event_id,date', body: { ...value, owner_id: this.owner }, prefer: 'resolution=merge-duplicates,return=representation' }); return rows?.[0] }
   async memories() { return await this.request('office_memory', { query: `?owner_id=eq.${encodeURIComponent(this.owner)}&select=*&order=updated_at.desc&limit=60` }) || [] }
   async putMemory(key, content, category = 'fact') { const rows = await this.request('office_memory', { method: 'POST', query: '?on_conflict=owner_id,key', body: { owner_id: this.owner, key, content, category, updated_at: new Date().toISOString() }, prefer: 'resolution=merge-duplicates,return=representation' }); return rows?.[0] }
-  async messages(limit = 8) { const rows = await this.request('office_messages', { query: `?owner_id=eq.${encodeURIComponent(this.owner)}&select=*&order=created_at.desc&limit=${limit}` }) || []; return rows.reverse() }
-  async addMessage(message) { await this.request('office_messages', { method: 'POST', query: message.id ? '?on_conflict=id' : '', body: { ...(message.id ? { id: message.id } : {}), owner_id: this.owner, role: message.role, text: message.text, agent: message.agent || null }, prefer: message.id ? 'resolution=ignore-duplicates,return=minimal' : 'return=minimal' }) }
+  async messages(limit = 8) {
+    const rows = await this.request('office_messages', { query: `?owner_id=eq.${encodeURIComponent(this.owner)}&select=*&order=created_at.desc&limit=${limit}` }) || []
+    if (rows.some((entry) => entry.role === 'agent' && !Number.isFinite(entry.duration_ms) && !Number.isFinite(entry.durationMs))) {
+      try {
+        const prefix = `office-duration:${this.owner}:`; const values = await this.request('office_workspace', { query: `?id=like.${encodeURIComponent(`${prefix}%`)}&select=id,data&limit=250` }) || []
+        for (const entry of rows) { const value = values.find((item) => item.id === `${prefix}${entry.id}`)?.data?.durationMs; if (Number.isFinite(value)) entry.duration_ms = value }
+      } catch {}
+    }
+    return rows.reverse()
+  }
+  async addMessage(message) {
+    const messageId = message.id || randomUUID(); const body = { id: messageId, owner_id: this.owner, role: message.role, text: message.text, agent: message.agent || null, ...(Number.isFinite(message.durationMs) ? { duration_ms: Math.max(0, Math.round(message.durationMs)) } : {}) }
+    const options = { method: 'POST', query: '?on_conflict=id', body, prefer: 'resolution=ignore-duplicates,return=minimal' }
+    try { await this.request('office_messages', options) } catch (error) {
+      if (!('duration_ms' in body) || !/duration_ms|PGRST204/iu.test(String(error.cause || error.message))) throw error
+      const duration = body.duration_ms; delete body.duration_ms; await this.request('office_messages', options)
+      try { await this.request('office_workspace', { method: 'POST', query: '?on_conflict=id', body: { id: `office-duration:${this.owner}:${messageId}`, data: { durationMs: duration }, updated_at: new Date().toISOString() }, prefer: 'resolution=merge-duplicates,return=minimal' }) } catch {}
+    }
+  }
 }
 
 const temporary = new Map()

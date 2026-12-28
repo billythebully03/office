@@ -47,8 +47,10 @@ create table if not exists public.office_messages (
   role text not null check (role in ('user', 'agent')),
   text text not null,
   agent text,
+  duration_ms integer,
   created_at timestamptz not null default now()
 );
+alter table public.office_messages add column if not exists duration_ms integer;
 create index if not exists office_messages_recent on public.office_messages(owner_id, created_at desc);
 
 alter table public.office_workspace enable row level security;

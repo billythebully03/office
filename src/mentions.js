@@ -61,6 +61,15 @@ export function findMentions(text) {
     .filter((mention) => mention.start === 0 || boundary.test(text[mention.start - 1]))
 }
 
+export function findLinks(text) {
+  return Array.from(String(text).matchAll(/https?:\/\/[^\s<>]+/gu), (match) => {
+    let value = match[0].replace(/[.,!?;:]+$/u, '')
+    for (const [open, close] of [['(', ')'], ['[', ']'], ['{', '}']]) while (value.endsWith(close) && value.split(close).length > value.split(open).length) value = value.slice(0, -1)
+    try { const url = new URL(value); if (!['http:', 'https:'].includes(url.protocol)) return null } catch { return null }
+    return { start: match.index, end: match.index + value.length, text: value, url: value }
+  }).filter(Boolean)
+}
+
 export function replaceMention(text, mention, agent) {
   if (!mention) return { text, caret: text.length }
   const inserted = `@${agent.id}`
