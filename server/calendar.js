@@ -49,21 +49,27 @@ export function parseDate(text, today = localDate()) {
   if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`
   const dotted = value.match(/\b(\d{1,2})[.\/](\d{1,2})(?:[.\/](20\d{2}))?\b/)
   if (dotted) {
-    const day = Number(dotted[1]); const month = Number(dotted[2]); const year = dotted[3] ? Number(dotted[3]) : Number(today.slice(0, 4))
+    const day = Number(dotted[1]); const month = Number(dotted[2]); const year = dotted[3] ? Number(dotted[3]) : Number(today.slice(0, 4)) + (Number(today.slice(5, 7)) >= 11 && month <= 2 ? 1 : 0)
     const candidate = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
     const valid = new Date(`${candidate}T12:00:00Z`)
     if (month >= 1 && month <= 12 && day >= 1 && day <= 31 && valid.toISOString().slice(0, 10) === candidate) return candidate
   }
   const monthNames = ['январ', 'феврал', 'март', 'апрел', 'ма', 'июн', 'июл', 'август', 'сентябр', 'октябр', 'ноябр', 'декабр']
   const monthText = value.match(/(\d{1,2})\s+(январ\w*|феврал\w*|марта?|апрел\w*|мая|июн\w*|июл\w*|август\w*|сентябр\w*|октябр\w*|ноябр\w*|декабр\w*)/u)
-  if (monthText) { const month = monthNames.findIndex((item) => monthText[2].startsWith(item)) + 1; if (month) return `${today.slice(0, 4)}-${String(month).padStart(2, '0')}-${monthText[1].padStart(2, '0')}` }
-  if (/сегодня/u.test(value)) return today
+  if (monthText) { const month = monthNames.findIndex((item) => monthText[2].startsWith(item)) + 1; if (month) { const year = value.match(/(?:январ\w*|феврал\w*|марта?|апрел\w*|мая|июн\w*|июл\w*|август\w*|сентябр\w*|октябр\w*|ноябр\w*|декабр\w*)\s+(20\d{2})/iu)?.[1] || String(Number(today.slice(0, 4)) + (Number(today.slice(5, 7)) >= 11 && month <= 2 ? 1 : 0)); return `${year}-${String(month).padStart(2, '0')}-${monthText[1].padStart(2, '0')}` } }
+  if (/вчера/u.test(value)) return dateShift(today, -1)
   if (/послезавтра/u.test(value)) return dateShift(today, 2)
   if (/завтра/u.test(value)) return dateShift(today, 1)
+  if (/сегодня/u.test(value)) return today
+  if (/через неделю/u.test(value)) return dateShift(today, 7)
+  const inDays = value.match(/через\s+(\d{1,2})\s+дн/iu)
+  if (inDays) return dateShift(today, Number(inDays[1]))
   const token = value.match(/(понедельник(?:а|у)?|вторник(?:а|у)?|сред[ау]|среды|четверг(?:а|у)?|пятниц[ау]|пятницы|суббот[ау]|субботы|воскресень[ея]|воскресенью|пн|вт|ср|чт|пт|сб|вс)/u)?.[1]
-  if (!token) return null
+  if (!token) return /следующ.*недел/u.test(value) ? dateShift(today, 7) : null
   const day = DAY_WORDS[token]
   const distance = (day - weekday(today) + 7) % 7
+  if (/следующ.*недел/u.test(value)) { const nextMonday = dateShift(today, 7 - weekday(today)); return dateShift(nextMonday, day) }
+  if (/прошл.*недел/u.test(value)) { const lastMonday = dateShift(today, -weekday(today) - 7); return dateShift(lastMonday, day) }
   return dateShift(today, distance)
 }
 
@@ -73,12 +79,20 @@ export function parseTime(text, referenceHour = null) {
   for (const range of ranges) {
     const hour = Number(range[2]); if (hour > 23) continue
     const minute = range[3] || range[4] || ''
+    if (!minute && !range[5] && /^\s*(?:январ|феврал|март|апрел|мая|июн|июл|август|сентябр|октябр|ноябр|декабр)/iu.test(value.slice(range.index + range[0].length))) continue
     if (range[4] && !range[1] && !range[5]) continue
     const suffix = range[5] || value.slice(range.index + range[0].length).match(/^\s*(утра|утром|дня|днем|днём|вечера|вечером|ночи|ночью|am|pm)/u)?.[1] || ''
     const result = parseClock(`${hour}${minute ? `:${minute}` : ''} ${suffix}`, referenceHour)
     if (result) return result
   }
   return null
+}
+
+export function ambiguousTime(text) {
+  const value = String(text).toLowerCase().replace(/ё/g, 'е')
+  if (/\d{1,2}[:.]\d{2}|\b(?:утра|утром|дня|днем|вечера|вечером|ночи|ночью|am|pm)\b/iu.test(value)) return null
+  const match = value.match(/(?:\bв|\bво|\bна|\bк|\bс|\bоколо)\s+(8|9|10|11)(?:\s*(?:час(?:а|ов)?|ч))?(?![\d:])/iu)
+  return match ? Number(match[1]) : null
 }
 
 export function durationMinutes(text) {
@@ -128,13 +142,13 @@ export function expandedEvents(events = [], from, to = from, exceptions = []) {
 export function conflicts(events, date, start, end) {
   const from = timeMinutes(start); const to = timeMinutes(end)
   if (from === null || to === null) return []
-  return events.filter((event) => event.date === date && event.kind !== 'break' && timeMinutes(event.start) < to && timeMinutes(event.end) > from).sort((a, b) => a.start.localeCompare(b.start))
+  return events.filter((event) => event.date === date && event.kind !== 'break' && !event.startInferred && !/·\s*после\s/i.test(event.title || '') && timeMinutes(event.start) < to && timeMinutes(event.end) > from).sort((a, b) => a.start.localeCompare(b.start))
 }
 
 export function suggestTime(events, date, start, duration = 60) {
   const base = timeMinutes(start)
   if (base === null) return null
-  const occupied = events.filter((event) => event.date === date && event.kind !== 'break').sort((a, b) => a.start.localeCompare(b.start))
+  const occupied = events.filter((event) => event.date === date && event.kind !== 'break' && !event.startInferred && !/·\s*после\s/i.test(event.title || '')).sort((a, b) => a.start.localeCompare(b.start))
   let candidate = base
   for (const event of occupied) {
     const begin = timeMinutes(event.start); const end = timeMinutes(event.end)
@@ -158,7 +172,7 @@ const tableTitle = (value) => String(value || '—').replace(/\s+/g, ' ').replac
 
 function eventDetails(event) {
   let title = String(event?.title || 'Занятие').trim(); const details = []
-  if (event?.note) details.push(String(event.note).trim())
+  if (event?.note) details.push(...String(event.note).split(/\s+·\s+/u).map((value) => value.trim()).filter(Boolean))
   if (title.includes(' · ')) { const parts = title.split(/\s+·\s+/u); title = parts.shift(); details.push(...parts) }
   const parenthetical = title.match(/\s*\(([^()]{1,90})\)\s*$/u)
   if (parenthetical && !/^(?:\d{1,2}:\d{2}|\d{1,2}\s*(?:час|мин))/u.test(parenthetical[1])) { title = title.slice(0, parenthetical.index).trim(); details.unshift(parenthetical[1]) }
@@ -174,7 +188,7 @@ export function calendarTable(events, from, to, freeDays = []) {
   const rows = []; const single = from === to; let notes = false
   for (let date = from; date <= to; date = dateShift(date, 1)) {
     const day = expandedEvents(events, date, date)
-    for (const event of day) { const detail = eventDetails(event); if (detail.note) notes = true; rows.push({ single, day: `${DAY_NAMES[weekday(date)]}, ${humanDate(date)}`, time: `${event.start}–${event.end}`, ...detail }) }
+    for (const event of day) { const detail = eventDetails(event); const after = detail.note.match(/после\s+([^·]+)/iu)?.[1]?.trim(); const uncertainEnd = /окончание уточнить|время уточнить/iu.test(detail.note); if (after) detail.note = detail.note.replace(/после\s+[^·]+(?:·\s*)?/iu, '').trim(); if (event.source === 'override' && /^(?:окончание уточнить|время уточнить)$/iu.test(detail.note)) detail.note = ''; if (detail.note) notes = true; rows.push({ single, day: `${DAY_NAMES[weekday(date)]}, ${humanDate(date)}`, time: after ? `После ${after}` : uncertainEnd ? `${event.start}–?` : `${event.start}–${event.end}`, ...detail }) }
     if (!single && !day.length && freeDays.includes(weekday(date))) rows.push({ single, day: `${DAY_NAMES[weekday(date)]}, ${humanDate(date)}`, time: '—', title: 'Свободно', note: '' })
   }
   const headers = [...(single ? [] : ['День']), 'Время', 'Занятия и события', ...(notes ? ['Примечание'] : [])]

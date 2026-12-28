@@ -43,6 +43,7 @@ export default function App() {
   const [formEntries, setFormEntries] = useState([])
   const [attachments, setAttachments] = useState([])
   const [notice, setNotice] = useState('')
+  const [awaitingConfirmation, setAwaitingConfirmation] = useState(false)
   const snowOverrideRef = useRef(false)
   const appRef = useRef(null)
   const barRef = useRef(null)
@@ -68,6 +69,11 @@ export default function App() {
   const paintRef = useRef(null)
   const layerRef = useRef(null)
   const timerRef = useRef(null)
+  const timersRef = useRef(new Map())
+  const jobRef = useRef(null)
+  const pollersRef = useRef(new Map())
+  const seenEventsRef = useRef(new Set())
+  const confirmationRef = useRef(false)
   const usageVisibleRef = useRef(false)
   // Прокрутка: y — то, что видно; target — куда лента стремится; v — инерция после свайпа.
   // Доводки вниз во время печати нет: лента остаётся там, где её оставил пользователь.
@@ -227,6 +233,8 @@ export default function App() {
     return () => {
       cancelAnimationFrame(raf)
       clearInterval(timerRef.current)
+      for (const timer of timersRef.current.values()) clearInterval(timer)
+      for (const timer of pollersRef.current.values()) clearTimeout(timer)
       paintRef.current = null
       scene.dispose()
     }
@@ -319,11 +327,13 @@ export default function App() {
   }
 
   function toggleTools() {
+    if (confirmationRef.current) return
     setMentionOpen(false)
     setToolsOpen((value) => !value)
   }
 
   function openMention() {
+    if (confirmationRef.current) return
     const element = inputRef.current
     const start = element?.selectionStart ?? input.length
     const end = element?.selectionEnd ?? start
@@ -346,7 +356,7 @@ export default function App() {
 
   function onMessageMention(event) {
     const link = event.target.closest?.('[data-mention]')
-    if (!link) return
+    if (!link || confirmationRef.current) return
     event.preventDefault()
     event.stopPropagation()
     if (S.current.moved > 8) return
@@ -378,19 +388,21 @@ export default function App() {
   }
 
   function notify(message) { setNotice(message); setTimeout(() => setNotice(''), 4500) }
+  function confirmation(value) { confirmationRef.current = Boolean(value); setAwaitingConfirmation(Boolean(value)); if (value) { setToolsOpen(false); setMentionOpen(false) } }
 
   function repaint() { sceneInst.current?.invalidate(); paintRef.current?.(performance.now()) }
 
-  function newAgent(message = {}) { return { id: crypto.randomUUID(), role: 'agent', markdown: '', words: [], liked: false, showActions: true, ...message } }
+  function newAgent(message = {}) { return { id: crypto.randomUUID(), role: 'agent', agent: 'bill', markdown: '', words: [], liked: false, showActions: true, ...message } }
 
   function reveal(agent, text, startedAt, immediate = false) {
-    clearInterval(timerRef.current)
+    clearInterval(timersRef.current.get(agent.id)); timersRef.current.delete(agent.id)
+    if (!agent.workflow) clearInterval(timerRef.current)
     const now = performance.now()
     if (immediate || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
       agent.markdown = text
       agent.words = markdownWords(text).map((word) => ({ w: word, t: now - 500 }))
       agent.durationMs = Math.max(0, now - startedAt)
-      setBusy(false); busyRef.current = false
+      if (!agent.workflow) { setBusy(false); busyRef.current = false }
       repaint(); return
     }
     const chunks = streamMarkdown(text, WORDS_PER_TICK)
@@ -402,22 +414,70 @@ export default function App() {
       for (let wordIndex = agent.words.length; wordIndex < words.length; wordIndex++) agent.words.push({ w: words[wordIndex], t: time })
       if (index >= chunks.length) {
         agent.durationMs = Math.max(0, time - startedAt)
-        setBusy(false); busyRef.current = false
-        clearInterval(timerRef.current)
+        if (!agent.workflow) { setBusy(false); busyRef.current = false }
+        clearInterval(timersRef.current.get(agent.id)); timersRef.current.delete(agent.id)
       }
       repaint()
     }
     agent.markdown = ''; agent.words = []
-    write(); if (index < chunks.length) timerRef.current = setInterval(write, TICK_MS)
+    write(); if (index < chunks.length) { const timer = setInterval(write, TICK_MS); timersRef.current.set(agent.id, timer); if (!agent.workflow) timerRef.current = timer }
   }
 
   function setResponse(message, response, startedAt, immediate = false) {
     const agent = ALL_AGENTS.find((entry) => entry.id === response.agent) || BILL
-    setActiveAgents(agentTeam(response.agents?.length ? response.agents : [agent])); setStatusText(markdownText(response.text || ''))
-    message.calling = null; message.activities = []; message.form = response.form || null
+    setActiveAgents(agentTeam(response.agents?.length ? response.agents : [agent])); setStatusText(response.text?.length > 160 ? `${agent.name} ответил.` : markdownText(response.text || ''))
+    message.agent = agent.id; message.calling = null; message.activities = []; message.form = response.form || null
     message.usage = response.usage || { tokens: 0, requests: 0 }
+    confirmation(['review', 'proposal'].includes(response.form?.kind))
     if (typeof response.onboarding === 'boolean') setOnboarding(response.onboarding)
     reveal(message, response.text || 'Готово.', startedAt, immediate)
+  }
+
+  function applyJob(job, scroll = false) {
+    if (!job) return
+    const nearBottom = S.current.max - S.current.y < 140
+    for (const event of job.events || []) {
+      if (seenEventsRef.current.has(event.id)) continue
+      seenEventsRef.current.add(event.id)
+      const agent = ALL_AGENTS.find((entry) => entry.id === event.agent) || BILL
+      const messageId = event.taskId && event.type !== 'comment' ? `job:${job.id}:task:${event.taskId}` : `job:${job.id}:event:${event.id}`
+      let message = messagesRef.current.find((entry) => entry.id === messageId)
+      if (!message) { message = newAgent({ id: messageId, agent: agent.id, workflow: true, showActions: event.type === 'message' }); messagesRef.current = [...messagesRef.current, message] }
+      if (message.eventSeq && message.eventSeq > event.seq) continue
+      message.eventSeq = event.seq; message.agent = agent.id; message.eventType = event.type
+      if (event.type === 'status') {
+        if (message.markdown) continue
+        message.calling = { text: event.text, startedAt: performance.now(), image: agent.image, persistent: true }
+        message.activities = []; message.form = null
+      } else {
+        message.calling = null; message.activities = []; message.form = event.form ? { ...event.form, jobId: job.id } : null
+        message.showActions = event.type === 'message' && (event.text.length > 120 || event.text.includes('|') || event.agent === 'ralph'); message.usage = event.usage || { tokens: 0, requests: 0 }
+        reveal(message, event.text || '', performance.now(), true)
+        if (Number.isFinite(event.durationMs)) message.durationMs = event.durationMs
+      }
+      setStatusText(event.type === 'status' ? event.text : event.text.length > 160 ? `${agent.name} ответил.` : event.text)
+    }
+    if (job.participants?.length) setActiveAgents(agentTeam(job.participants))
+    if (job.pending) confirmation(true)
+    else if (jobRef.current === job.id) confirmation(false)
+    if (scroll || nearBottom) S.current.scrollToEnd = true
+    setHasMessages(true); repaint()
+  }
+
+  function scheduleJob(job, delay = 250) {
+    if (!job?.id) return
+    if (job.status === 'done') { clearTimeout(pollersRef.current.get(job.id)); pollersRef.current.delete(job.id); if (jobRef.current === job.id) jobRef.current = null; return }
+    if (job.status === 'waiting') { clearTimeout(pollersRef.current.get(job.id)); pollersRef.current.delete(job.id); return }
+    if (pollersRef.current.has(job.id)) clearTimeout(pollersRef.current.get(job.id))
+    const timer = setTimeout(async () => {
+      pollersRef.current.delete(job.id)
+      try {
+        const last = Math.max(0, ...(messagesRef.current.filter((entry) => entry.id.startsWith(`job:${job.id}:`)).map((entry) => entry.eventSeq || 0)))
+        const result = await officeRequest({ action: 'advance', jobId: job.id, since: last })
+        if (result.job) { applyJob(result.job); scheduleJob(result.job, 1100) }
+      } catch (error) { notify(error.message); scheduleJob(job, 3000) }
+    }, delay)
+    pollersRef.current.set(job.id, timer)
   }
 
   async function startOffice() {
@@ -428,10 +488,11 @@ export default function App() {
       setStarted(true); startedRef.current = true; setHasMessages(true)
       const message = newAgent({ showActions: false })
       onboardingMessageRef.current = message
-      messagesRef.current = [message]
+      messagesRef.current = result.job ? [...(result.job.text ? [{ id: `job:${result.job.id}:user`, role: 'user', text: result.job.text }] : []), ...(result.job.followups || []).map((text, index) => ({ id: `job:${result.job.id}:followup:${index}`, role: 'user', text }))] : [message]
       setOnboarding(Boolean(result.onboarding))
       if (result.persistent === false) notify('Пока данные сохраняются только в этой сессии.')
-      setResponse(message, result, performance.now(), true)
+      if (result.job) { jobRef.current = result.job.id; applyJob(result.job, true); scheduleJob(result.job) }
+      else setResponse(message, result, performance.now(), true)
       S.current.scrollToEnd = true
       repaint()
     } catch (error) {
@@ -439,7 +500,7 @@ export default function App() {
     } finally { setStarting(false) }
   }
 
-  function openPhoto(auto = false) { photoAutoRef.current = auto; photoRef.current?.click(); setToolsOpen(false) }
+  function openPhoto(auto = false) { if (confirmationRef.current) return; photoAutoRef.current = auto; photoRef.current?.click(); setToolsOpen(false) }
 
   async function addPhotos(files, auto = false) {
     if (!files?.length) return
@@ -457,6 +518,7 @@ export default function App() {
     const requested = resolveMentionAgents(text)
     if (requested.length) return searchEnabled && !requested.some((agent) => agent.id === 'ralph') ? [...requested, find('ralph')] : requested
     if (images.length || /\d{1,2}:\d{2}\s*[–—-]\s*\d{1,2}:\d{2}/u.test(text) && /понедельник|вторник|сред|четверг|пятниц|суббот|воскресен|расписан/iu.test(text) || onboarding && /расписани|пн|понедельник|вторник|среда|четверг|пятница|суббота|воскресенье/iu.test(text)) return [find('todd'), find('patrick')]
+    if (/день[- ]исключ|не как обычно|вместо обычн/iu.test(text)) return [find('todd')]
     const calendar = /расписани|календар|встреч|событи|занят|урок|отмен|поставь|покажи/iu.test(text)
     const memory = /запомни|помни|вспомни/iu.test(text)
     const search = searchEnabled || /поиск|найди|поищи|интернет/iu.test(text)
@@ -464,43 +526,51 @@ export default function App() {
     return team.length ? agentTeam(team) : [BILL]
   }
 
-  async function send(value = input, suppliedImages = attachments, choice = null) {
+  async function send(value = input, suppliedImages = attachments, choice = null, decisionJob = null) {
     const text = typeof value === 'string' ? value.trim() : ''
     const images = suppliedImages || []
-    if ((!text && !images.length && !choice) || busyRef.current) return
-    const startedAt = performance.now(); const selected = expectedAgents(text, images)
+    if ((!text && !images.length && !choice) || busyRef.current || confirmationRef.current && !choice) return
+    const startedAt = performance.now(); let selected = expectedAgents(text, images)
     const previous = onboardingMessageRef.current
     const proposal = messagesRef.current.slice().reverse().find((item) => item.role === 'agent' && item.form?.kind === 'proposal')
+    if (choice) { const owner = proposal?.agent || previous?.agent; if (owner) selected = [ALL_AGENTS.find((entry) => entry.id === owner) || BILL] }
     const updateProposal = proposal && (Boolean(choice) || /^(да|нет|ок|окей|подходит|другое время|отмена|передумал|передумала)/iu.test(text))
     const update = (onboarding && previous && (Boolean(choice) || Boolean(text) || Boolean(images.length))) || Boolean(updateProposal)
     const message = update ? (updateProposal ? proposal : previous) : newAgent({ showActions: true })
+    const preservedForm = update && choice && ['review', 'proposal'].includes(message?.form?.kind) ? message.form : null
+    if (decisionJob) { setBusy(true); busyRef.current = true; setToolsOpen(false); setMentionOpen(false); try { const response = await officeRequest({ action: 'decision', jobId: decisionJob, choice, text }); if (response.job) { jobRef.current = response.job.id; applyJob(response.job, true); scheduleJob(response.job, 150) } } catch (error) { notify(error.message) } finally { setBusy(false); busyRef.current = false; repaint() } return }
     if (!update) {
       if (text || images.length) messagesRef.current = [...messagesRef.current, { id: crypto.randomUUID(), role: 'user', text: text || 'Фото расписания' }]
       messagesRef.current = [...messagesRef.current, message]
-    } else { message.form = null; message.markdown = ''; message.words = [] }
-    message.calling = { text: teamStatus(selected, Boolean(images.length) || /расписан|занят|урок/iu.test(text)), startedAt, image: selected[0].image, persistent: true }
+    } else if (!preservedForm) { message.form = null; message.markdown = ''; message.words = [] }
+    message.calling = preservedForm ? null : { text: teamStatus(selected, Boolean(images.length) || /расписан|занят|урок/iu.test(text)), startedAt, image: selected[0].image, persistent: true }
     message.activities = []
-    S.current.scrollToEnd = true; setInput(''); setAttachments([]); setHasMessages(true); setBusy(true); busyRef.current = true; setToolsOpen(false); setMention(null); setMentionOpen(false); setStatusText(message.calling.text); setActiveAgents(selected); repaint()
+    S.current.scrollToEnd = true; setInput(''); setAttachments([]); setHasMessages(true); setBusy(true); busyRef.current = true; setToolsOpen(false); setMention(null); setMentionOpen(false); setStatusText(message.calling?.text || 'Подтверждение…'); setActiveAgents(selected); repaint()
     try {
       const requestText = searchEnabled && text ? `${/найди|поищи|поиск|интернет/iu.test(text) ? '' : 'Найди в интернете: '}${text}${resolveMentionAgents(text).some((agent) => agent.id === 'ralph') ? '' : ' @ralph'}` : text
-      const response = await officeRequest({ action: 'message', text: requestText, choice, images: images.map(({ data, mimeType }) => ({ data, mimeType })) })
+      const response = await officeRequest({ action: 'message', text: requestText, choice, workflow: true, images: images.map(({ data, mimeType }) => ({ data, mimeType })) })
+      if (response.job) {
+        if (!update) messagesRef.current = messagesRef.current.filter((item) => item.id !== message.id)
+        jobRef.current = response.job.id; setBusy(false); busyRef.current = false; applyJob(response.job, true); scheduleJob(response.job)
+        return
+      }
       if (response.update && !update && previous) {
         messagesRef.current = messagesRef.current.filter((item) => item.id !== message.id)
         setResponse(previous, response, startedAt, true)
-      } else setResponse(message, response, startedAt, Boolean(response.update || update))
+      } else setResponse(message, response, startedAt, Boolean(response.update || update || ['review', 'proposal'].includes(response.form?.kind)))
       if (response.onboarding) onboardingMessageRef.current = message
       else if (onboarding && (response.update || update)) onboardingMessageRef.current = message
       if (response.onboarding === false) setOnboarding(false)
       S.current.scrollToEnd = true
     } catch (error) {
-      setResponse(message, { agent: 'bill', text: error.message }, startedAt, true)
+      setResponse(message, { agent: 'bill', text: error.message, ...(preservedForm ? { form: preservedForm } : {}) }, startedAt, true)
     } finally { repaint() }
   }
 
-  function submitForm(text, kind, choice = null) { send(text, [], choice) }
+  function submitForm(text, kind, choice = null, jobId = null) { send(text, [], choice, jobId) }
 
-  function openCalendar() { setToolsOpen(false); if (onboarding) { notify('Календарь откроется после знакомства.'); return }; send('Покажи моё расписание на неделю', []) }
-  function openMemory() { setToolsOpen(false); if (onboarding) { notify('Память откроется после знакомства.'); return }; send('Что ты помнишь?', []) }
+  function openCalendar() { if (confirmationRef.current) return; setToolsOpen(false); if (onboarding) { notify('Календарь откроется после знакомства.'); return }; send('Покажи моё расписание на неделю', []) }
+  function openMemory() { if (confirmationRef.current) return; setToolsOpen(false); if (onboarding) { notify('Память откроется после знакомства.'); return }; send('Что ты помнишь?', []) }
 
   useEffect(() => {
     if (!mentionOpen) return
@@ -534,6 +604,7 @@ export default function App() {
   }
 
   function onKeyDown(e) {
+    if (confirmationRef.current) return
     const options = mention ? filterMentionAgents(mention.query) : []
     if (mentionOpen && options.length) {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -599,12 +670,13 @@ export default function App() {
           {attachments.length > 0 && <div className="attachmentPreview" aria-label="Прикреплённые фото">{attachments.map((image) => <div key={image.id}><img src={image.preview} alt={image.name} /><button type="button" aria-label={`Убрать ${image.name}`} onClick={() => setAttachments((items) => items.filter((item) => item.id !== image.id))}>×</button></div>)}</div>}
           <div className="bar" ref={barRef}>
           <LiquidGlass {...GLASS_STYLE} sceneCanvasRef={sceneRef} />
-          <ToolMenu open={toolsOpen} searchEnabled={searchEnabled} usageVisible={usageVisible} onToggle={toggleTools} onClose={() => setToolsOpen(false)} onMention={openMention} onSearch={toggleSearch} onUsage={toggleUsage} onPhoto={() => openPhoto(false)} onCalendar={openCalendar} onMemory={openMemory} />
+          <ToolMenu open={toolsOpen} disabled={awaitingConfirmation} searchEnabled={searchEnabled} usageVisible={usageVisible} onToggle={toggleTools} onClose={() => setToolsOpen(false)} onMention={openMention} onSearch={toggleSearch} onUsage={toggleUsage} onPhoto={() => openPhoto(false)} onCalendar={openCalendar} onMemory={openMemory} />
           <input
             ref={inputRef}
             type="text"
             value={input}
-            placeholder="Спрашивай, предлагай..."
+            placeholder={awaitingConfirmation ? 'Сначала подтверди действие выше…' : 'Спрашивай, предлагай...'}
+            disabled={awaitingConfirmation}
             onChange={(e) => updateInput(e.target.value, e.target.selectionStart ?? e.target.value.length)}
             onKeyDown={onKeyDown}
             onFocus={(e) => {
@@ -631,7 +703,7 @@ export default function App() {
           <button
             className="sendBtn"
             onClick={() => send()}
-            disabled={(!input.trim() && !attachments.length) || busy}
+            disabled={(!input.trim() && !attachments.length) || busy || awaitingConfirmation}
             aria-label="Отправить"
           >
             {sendPng ? (

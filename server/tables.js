@@ -32,6 +32,7 @@ export function collectToolTables(outputs = []) {
     if (!value || typeof value !== 'object') return
     if (typeof value.table === 'string' && value.table.includes('|') && !tables.includes(value.table)) tables.push(value.table)
     if (Array.isArray(value.results)) value.results.forEach(visit)
+    if (Array.isArray(value.outputs)) value.outputs.forEach(visit)
     if (value.result && typeof value.result === 'object') visit(value.result)
   }
   outputs.forEach(visit)

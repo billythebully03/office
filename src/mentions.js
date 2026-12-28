@@ -67,14 +67,21 @@ export function replaceMention(text, mention, agent) {
   return { text: text.slice(0, mention.start) + inserted + text.slice(mention.end), caret: mention.start + inserted.length }
 }
 
-export function resolveMentionAgents(text) {
-  const expression = /@([\p{L}\p{N}_-]+)/gu
-  const found = []
-  for (const match of text.matchAll(expression)) {
+export function agentAddresses(text) {
+  const values = []
+  for (const match of String(text || '').matchAll(/@([\p{L}\p{N}_-]+)/gu)) {
     if (match.index > 0 && !boundary.test(text[match.index - 1])) continue
-    const agent = agentForMention(match[1])
-    if (agent && !found.some((item) => item.id === agent.id)) found.push(agent)
+    const agent = agentForMention(match[1]); if (agent) values.push({ index: match.index, end: match.index + match[0].length, agent: agent.id })
   }
+  for (const match of String(text || '').matchAll(/(?:^|[.!?;,\n]\s*|\s+и\s+)(Билл|Тод|Патрик|Джози|Ральф)(?=\s*[,!:—–-]|\s+(?:найди|поищи|проверь|посмотри|добавь|запиши|вспомни|запомни|разбери|помоги|сделай|ответь))/giu)) {
+    const start = match.index + match[0].length - match[1].length; const agent = agentForMention(match[1]); if (agent && !values.some((item) => item.agent === agent.id)) values.push({ index: start, end: start + match[1].length, agent: agent.id })
+  }
+  return values.sort((a, b) => a.index - b.index)
+}
+
+export function resolveMentionAgents(text) {
+  const found = []
+  for (const address of agentAddresses(text)) { const agent = ALL_AGENTS.find((item) => item.id === address.agent); if (agent && !found.some((item) => item.id === agent.id)) found.push(agent) }
   return found
 }
 

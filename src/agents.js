@@ -23,7 +23,8 @@ export function teamLabel(values = []) {
   const team = agentTeam(values)
   if (team.length === 1) return team[0].name
   if (team.length === 2) return `${team[0].name} и ${team[1].name}`
-  return `${team[0].name}, ${team[1].name} и ${team.length - 2} др.`
+  if (team.length === 3) return `${team[0].name}, ${team[1].name} и ${team[2].name}`
+  return `${team[0].name}, ${team[1].name} и ещё ${team.length - 2}`
 }
 
 export function teamStatus(values = [], schedule = false) {

@@ -5,9 +5,12 @@ const DEFAULT_OWNER = 'office-owner'
 const initial = (env) => ({ profile: { timezone: env.OFFICE_TIMEZONE || DEFAULT_TIMEZONE }, onboarding: { step: 'name' }, pending: null, draft: [], draftFreeDays: [], freeDays: [] })
 
 export class MemoryStore {
-  constructor(env = {}) { this.data = initial(env); this._events = []; this._exceptions = []; this._memories = []; this._messages = [] }
+  constructor(env = {}) { this.data = initial(env); this._events = []; this._exceptions = []; this._memories = []; this._messages = []; this._jobs = new Map(); this._activeJob = null }
   async workspace() { return structuredClone(this.data) }
   async saveWorkspace(data) { this.data = structuredClone(data) }
+  async job(id = null) { return structuredClone(id ? this._jobs.get(id) || null : this._activeJob ? this._jobs.get(this._activeJob) || null : null) }
+  async saveJob(job, activate = false) { this._jobs.set(job.id, structuredClone(job)); if (activate || !this._activeJob) this._activeJob = job.id; if (this._jobs.size > 12) this._jobs.delete(this._jobs.keys().next().value); return job }
+  async claimJob(id, token, until) { const job = this._jobs.get(id); if (!job || job.leaseAt && job.leaseAt > Date.now()) return false; job.leaseAt = until; job.leaseToken = token; return true }
   async events() { return structuredClone(this._events) }
   async exceptions() { return structuredClone(this._exceptions) }
   async addEvents(events) { const values = events.map((event) => ({ ...event, id: event.id || randomUUID(), active: true })); this._events.push(...values); return values }
@@ -16,7 +19,7 @@ export class MemoryStore {
   async memories() { return structuredClone(this._memories) }
   async putMemory(key, content, category = 'fact') { const previous = this._memories.find((entry) => entry.key === key); if (previous) { previous.content = content; previous.category = category; previous.updated_at = new Date().toISOString(); return previous } const item = { id: randomUUID(), key, content, category, updated_at: new Date().toISOString() }; this._memories.push(item); return item }
   async messages(limit = 8) { return structuredClone(this._messages.slice(-limit)) }
-  async addMessage(message) { this._messages.push({ ...message, id: randomUUID(), created_at: new Date().toISOString() }); if (this._messages.length > 250) this._messages.splice(0, this._messages.length - 250) }
+  async addMessage(message) { if (message.id && this._messages.some((entry) => entry.id === message.id)) return; this._messages.push({ ...message, id: message.id || randomUUID(), created_at: new Date().toISOString() }); if (this._messages.length > 250) this._messages.splice(0, this._messages.length - 250) }
 }
 
 export class SupabaseStore {
@@ -34,15 +37,18 @@ export class SupabaseStore {
   }
   async workspace() { const rows = await this.request('office_workspace', { query: `?id=eq.${encodeURIComponent(this.owner)}&select=data` }); return rows?.[0]?.data || initial(this.env) }
   async saveWorkspace(data) { await this.request('office_workspace', { method: 'POST', query: '?on_conflict=id', body: { id: this.owner, data, updated_at: new Date().toISOString() }, prefer: 'resolution=merge-duplicates,return=minimal' }) }
+  async job(id = null) { const key = id ? `office-job:${this.owner}:${id}` : `office-active:${this.owner}`; const rows = await this.request('office_workspace', { query: `?id=eq.${encodeURIComponent(key)}&select=data` }); if (id) return rows?.[0]?.data || null; const active = rows?.[0]?.data?.id; return active ? this.job(active) : null }
+  async saveJob(job, activate = false) { const data = { id: `office-job:${this.owner}:${job.id}`, data: job, updated_at: new Date().toISOString() }; await this.request('office_workspace', { method: 'POST', query: '?on_conflict=id', body: data, prefer: 'resolution=merge-duplicates,return=minimal' }); if (activate) await this.request('office_workspace', { method: 'POST', query: '?on_conflict=id', body: { id: `office-active:${this.owner}`, data: { id: job.id }, updated_at: new Date().toISOString() }, prefer: 'resolution=merge-duplicates,return=minimal' }); return job }
+  async claimJob(id, token, until) { const job = await this.job(id); if (!job) return false; const key = `office-job:${this.owner}:${id}`; const condition = `(data->>leaseAt.is.null,data->>leaseAt.lte.${Date.now()})`; try { const rows = await this.request('office_workspace', { method: 'PATCH', query: `?id=eq.${encodeURIComponent(key)}&or=${encodeURIComponent(condition)}`, body: { data: { ...job, leaseAt: until, leaseToken: token }, updated_at: new Date().toISOString() }, prefer: 'return=representation' }); return Boolean(rows?.length) } catch { const latest = await this.job(id); if (!latest || latest.leaseAt && latest.leaseAt > Date.now()) return false; await this.saveJob({ ...latest, leaseAt: until, leaseToken: token }); return true } }
   async events() { return await this.request('office_events', { query: `?owner_id=eq.${encodeURIComponent(this.owner)}&active=eq.true&select=*&order=created_at.asc` }) || [] }
-  async exceptions() { return await this.request('office_exceptions', { query: `?owner_id=eq.${encodeURIComponent(this.owner)}&select=*&order=date.desc&limit=150` }) || [] }
-  async addEvents(events) { return await this.request('office_events', { method: 'POST', body: events.map((event) => ({ ...event, owner_id: this.owner })), prefer: 'return=representation' }) || [] }
+  async exceptions() { return await this.request('office_exceptions', { query: `?owner_id=eq.${encodeURIComponent(this.owner)}&select=*&order=date.desc&limit=1000` }) || [] }
+  async addEvents(events) { return await this.request('office_events', { method: 'POST', body: events.map(({ id, title, date, weekday, start, end, kind, source, active }) => ({ ...(id ? { id } : {}), owner_id: this.owner, title, date: date || null, weekday: date ? null : weekday, start, end, kind: kind || 'event', source: source || 'manual', active: active !== false })), prefer: 'return=representation' }) || [] }
   async updateEvent(id, patch) { const rows = await this.request('office_events', { method: 'PATCH', query: `?id=eq.${encodeURIComponent(id)}&owner_id=eq.${encodeURIComponent(this.owner)}`, body: patch, prefer: 'return=representation' }); return rows?.[0] }
   async addException(value) { const rows = await this.request('office_exceptions', { method: 'POST', query: '?on_conflict=owner_id,event_id,date', body: { ...value, owner_id: this.owner }, prefer: 'resolution=merge-duplicates,return=representation' }); return rows?.[0] }
   async memories() { return await this.request('office_memory', { query: `?owner_id=eq.${encodeURIComponent(this.owner)}&select=*&order=updated_at.desc&limit=60` }) || [] }
   async putMemory(key, content, category = 'fact') { const rows = await this.request('office_memory', { method: 'POST', query: '?on_conflict=owner_id,key', body: { owner_id: this.owner, key, content, category, updated_at: new Date().toISOString() }, prefer: 'resolution=merge-duplicates,return=representation' }); return rows?.[0] }
   async messages(limit = 8) { const rows = await this.request('office_messages', { query: `?owner_id=eq.${encodeURIComponent(this.owner)}&select=*&order=created_at.desc&limit=${limit}` }) || []; return rows.reverse() }
-  async addMessage(message) { await this.request('office_messages', { method: 'POST', body: { owner_id: this.owner, role: message.role, text: message.text, agent: message.agent || null }, prefer: 'return=minimal' }) }
+  async addMessage(message) { await this.request('office_messages', { method: 'POST', query: message.id ? '?on_conflict=id' : '', body: { ...(message.id ? { id: message.id } : {}), owner_id: this.owner, role: message.role, text: message.text, agent: message.agent || null }, prefer: message.id ? 'resolution=ignore-duplicates,return=minimal' : 'return=minimal' }) }
 }
 
 const temporary = new Map()

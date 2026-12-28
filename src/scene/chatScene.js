@@ -1,7 +1,7 @@
 // Отрисовка чата на canvas. Стекло берёт из него фон и преломляет текст и пузыри.
 // Прокрутку делает приложение (scrollY), поэтому canvas и контент всегда синхронны.
 import { ProgressiveBlur } from './progressiveBlur.js'
-import { USER_BUBBLE_COLOR, activeActivity, activityOpacity, callingShimmer } from '../agents.js'
+import { ALL_AGENTS, USER_BUBBLE_COLOR, activeActivity, activityOpacity, callingShimmer } from '../agents.js'
 import { findMentions } from '../mentions.js'
 import { parseInline, parseMarkdown } from '../markdown.js'
 import { formatResponseTime } from '../responseTime.js'
@@ -25,8 +25,8 @@ const TABLE_TEXT = '#d8d8dd'
 const TABLE_HEADER_TEXT = '#ededf0'
 const LH_USER = 22.4
 const LH_AGENT = 24
-const GAP = 18
-const PAD_TOP = 150
+const GAP = 16
+const PAD_TOP = 126
 const PAD_BOTTOM = 150
 const MAX_W = 680
 const FADE_MS = 450
@@ -292,6 +292,15 @@ export class ChatScene {
     return opacity
   }
 
+  drawAuthor(ctx, agentId, x, y) {
+    const agent = ALL_AGENTS.find((entry) => entry.id === agentId)
+    if (!agent) return null
+    const image = this.statusImages[agent.image]
+    if (image?.naturalWidth) { const ratio = image.naturalWidth / image.naturalHeight; const width = Math.min(20, 20 * ratio); const height = width / ratio; ctx.drawImage(image, x, y + (22 - height) / 2, width, height) }
+    ctx.save(); ctx.font = '12px system-ui, -apple-system, "SF Pro Text", sans-serif'; ctx.fillStyle = '#a1a1a6'; ctx.fillText(agent.name, x + 26, y + 11); ctx.restore()
+    return { text: agent.name, x: x + 26, y, width: ctx.measureText(agent.name).width + 8, height: 22, fontSize: 12 }
+  }
+
   syncText(layer, scrollTop) {
     syncSelectableText(layer, this.textEntries, scrollTop, this.onTableScroll)
   }
@@ -309,7 +318,7 @@ export class ChatScene {
   paint({ now, scrollTop, messages, width, height, dpr = 1, topBlurEdge = 0, bottomBlurStart, bottomBlurEnd, usageVisible = false, dim = false }) {
     this.resize(width, height, dpr)
     const { content, cctx, scene, sctx } = this
-    const signature = `${usageVisible ? 1 : 0}:${dim ? 1 : 0}:` + messages.map((m) => m.role === 'user' ? `${m.text}` : `${m.markdown || ''}:${m.words.length}:${m.liked ? 1 : 0}:${m.durationMs ?? ''}:${m.usage?.tokens ?? ''}:${m.usage?.requests ?? ''}:${m.calling?.text || ''}:${m.calling?.startedAt || ''}:${m.activities?.map((activity) => `${activity.kind}:${activity.text}:${activity.image}:${activity.startedAt}:${activity.duration}`).join(',') || ''}:${JSON.stringify(m.form || null)}`).join('|')
+    const signature = `${usageVisible ? 1 : 0}:${dim ? 1 : 0}:` + messages.map((m) => m.role === 'user' ? `${m.text}` : `${m.agent || ''}:${m.markdown || ''}:${m.words.length}:${m.liked ? 1 : 0}:${m.durationMs ?? ''}:${m.usage?.tokens ?? ''}:${m.usage?.requests ?? ''}:${m.calling?.text || ''}:${m.calling?.startedAt || ''}:${m.activities?.map((activity) => `${activity.kind}:${activity.text}:${activity.image}:${activity.startedAt}:${activity.duration}`).join(',') || ''}:${JSON.stringify(m.form || null)}`).join('|')
     const animating = messages.some((m) => {
       if (m.role === 'user') return false
       const last = m.words[m.words.length - 1]
@@ -366,6 +375,7 @@ export class ChatScene {
         const activity = activeActivity(m, now)
         const statusOpacity = this.drawActivity(cctx, activity, now, x0, y)
         if (activity && statusOpacity) this.textEntries.push({ id: `${m.id}-status`, role: 'status', lines: [{ text: activity.text, x: x0 + 26, y, width: cctx.measureText(activity.text).width, height: LH_AGENT }] })
+        if (!activity && m.agent && (m.markdown || m.text)) { const author = this.drawAuthor(cctx, m.agent, x0, y); if (author) { this.textEntries.push({ id: `${m.id}-author`, role: 'author', agent: m.agent, lines: [author] }); y += 28 } }
         const blocks = this.blocks(m)
         const times = m.words.map((word) => word.t)
         const counter = { value: 0 }
