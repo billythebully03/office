@@ -149,6 +149,7 @@ export function syncSelectableText(layer, entries, scrollTop, onTableScroll) {
     if (layer.children[position] !== node) layer.insertBefore(node, layer.children[position] || null)
     if (node.dataset.role !== entry.role) node.dataset.role = entry.role
     if (entry.messageId) node.dataset.messageId = entry.messageId
+    if (entry.agent) node.dataset.agent = entry.agent
     if (entry.role === 'status') node.setAttribute('aria-hidden', 'true')
     else node.removeAttribute('aria-hidden')
     if (entry.role === 'duration') node.setAttribute('aria-label', `Время ответа: ${entry.lines[0]?.text || ''}`)

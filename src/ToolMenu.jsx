@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react'
 import { CalendarDays, ImagePlus } from 'lucide-react'
 import { TOOL_ITEMS } from './composerTools.js'
 
-export function ToolMenu({ open, searchEnabled, usageVisible, onToggle, onClose, onMention, onSearch, onUsage, onPhoto, onCalendar, onMemory }) {
+export function ToolMenu({ open, disabled = false, searchEnabled, usageVisible, onToggle, onClose, onMention, onSearch, onUsage, onPhoto, onCalendar, onMemory }) {
   const ref = useRef(null)
 
   useEffect(() => {
@@ -37,6 +37,7 @@ export function ToolMenu({ open, searchEnabled, usageVisible, onToggle, onClose,
         aria-expanded={open}
         aria-controls="tools-menu"
         aria-haspopup="menu"
+        disabled={disabled}
         onClick={onToggle}
       >
         <img src="/tools.png" alt="" width="22" height="22" className="toolsIcon" draggable="false" />
@@ -51,7 +52,8 @@ export function ToolMenu({ open, searchEnabled, usageVisible, onToggle, onClose,
             role="menuitem"
             aria-label={tool.label}
             aria-pressed={tool.id === 'search' ? searchEnabled : tool.id === 'usage' ? usageVisible : undefined}
-            tabIndex={open ? 0 : -1}
+            tabIndex={open && !disabled ? 0 : -1}
+            disabled={disabled}
             onPointerDown={tool.id === 'mention' ? (event) => event.preventDefault() : undefined}
             onMouseDown={tool.id === 'mention' ? (event) => event.preventDefault() : undefined}
             onClick={tool.id === 'mention' ? onMention : tool.id === 'search' ? onSearch : tool.id === 'usage' ? onUsage : tool.id === 'photo' ? onPhoto : tool.id === 'memory' ? onMemory : onCalendar}

@@ -12,7 +12,7 @@ export function PlannerForm({ entry, busy, sceneCanvasRef, onSubmit, onPhoto }) 
   const submit = (event) => { event?.preventDefault(); if (busy || !value.trim()) return; onSubmit(value.trim(), form.kind); setValue('') }
   if (form.kind === 'review' || form.kind === 'proposal') return <div className="plannerForm plannerForm-actions" style={{ left: entry.x, top: entry.y, width: entry.width, height: entry.height }}>
     <LiquidGlass {...GLASS_STYLE} radius={22} sceneCanvasRef={sceneCanvasRef} />
-    <div className="plannerFormActions"><button type="button" className="plannerPrimary" disabled={busy} onClick={() => onSubmit('', form.kind, 'confirm')}>{form.button || 'Всё верно'}<ArrowRight size={16} aria-hidden="true" /></button><button type="button" className="plannerSecondary" disabled={busy} onClick={() => onSubmit('', form.kind, 'edit')}>{form.edit || 'Поправить'}</button></div>
+    <div className="plannerFormActions"><button type="button" className="plannerPrimary" disabled={busy} onClick={() => onSubmit('', form.kind, 'confirm', form.jobId)}>{form.button || 'Всё верно'}<ArrowRight size={16} aria-hidden="true" /></button><button type="button" className="plannerSecondary" disabled={busy} onClick={() => onSubmit('', form.kind, 'edit', form.jobId)}>{form.edit || 'Поправить'}</button></div>
   </div>
   return <form className={`plannerForm plannerForm-${form.kind}`} style={{ left: entry.x, top: entry.y, width: entry.width, height: entry.height }} onSubmit={submit}>
     <LiquidGlass {...GLASS_STYLE} radius={22} sceneCanvasRef={sceneCanvasRef} />

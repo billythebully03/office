@@ -1,5 +1,6 @@
 export function formatResponseTime(milliseconds) {
   const seconds = Math.max(0, Math.floor((Number.isFinite(milliseconds) ? milliseconds : 0) / 1000))
+  if (milliseconds > 0 && milliseconds < 1000) return '<1с'
   const hours = Math.floor(seconds / 3600)
   const minutes = Math.floor((seconds % 3600) / 60)
   const remainder = seconds % 60

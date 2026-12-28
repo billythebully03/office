@@ -34,6 +34,8 @@ const SUBJECTS = [
   { pattern: /астрономи[яиюе]/iu, title: 'Астрономия', key: 'astronomy' },
   { pattern: /технологи[яиюе]/iu, title: 'Технология', key: 'technology' },
   { pattern: /тренировк[аиуеы]?/iu, title: 'Тренировка', key: 'training' },
+  { pattern: /работ[ауы]|работаю|смен[ауы]/iu, title: 'Работа', key: 'work' },
+  { pattern: /уч[её]б[аыу]|учусь|школ[аыу]|универ\w*|институт\w*/iu, title: 'Учёба', key: 'study' },
   { pattern: /перерыв|обед|завтрак|ужин/iu, title: 'Перерыв', key: 'break' },
   { pattern: /встреч[аиу]/iu, title: 'Встреча', key: 'meeting', generic: true },
   { pattern: /заняти[еяю]|урок/iu, title: 'Занятие', key: 'lesson', generic: true },
@@ -53,6 +55,9 @@ function prepare(text) {
     .replace(/(английск(?:ий|ого)|русск(?:ий|ого)|математик[аи]?|физик[аи]?)(?=заочн|онлайн|дистанц)/giu, '$1 ')
     .replace(/(?<![\p{L}])(?:с|до)(?=\d)/giu, '$& ')
     .replace(/\)(?=[\p{L}])/gu, ') ')
+    .replace(/(?:по\s+)?будн(?:им|ие|их)\s+дн(?:ям|и|ях)|по\s+будням|каждый\s+будний\s+день/giu, 'понедельник, вторник, среда, четверг, пятница')
+    .replace(/каждый\s+день|ежедневно/giu, 'понедельник, вторник, среда, четверг, пятница, суббота, воскресенье')
+    .replace(/по\s+выходным|в\s+выходные/giu, 'суббота, воскресенье')
     .replace(/[,;](?=[\p{L}])/gu, '$& ')
     .replace(/[ \t]+/gu, ' ').replace(/\s*\n\s*/gu, '\n').trim()
 }
@@ -82,8 +87,9 @@ function dayGroups(text) {
   for (const marker of dayMarkers(text)) {
     const previous = groups[groups.length - 1]
     const gap = previous ? text.slice(previous.end, marker.index) : ''
-    if (previous && /^[\s,;/&+]*(?:(?:и|или|в|во|по)\s*)*$/iu.test(gap)) {
-      if (!previous.days.includes(marker.day)) previous.days.push(marker.day)
+    if (previous && /^[\s,;/&+–—-]*(?:(?:и|или|в|во|по)\s*)*$/iu.test(gap)) {
+      if (/[-–—]/u.test(gap)) { const first = previous.days.at(-1); let day = first; for (let count = 0; count < 7 && day !== marker.day; count++) { day = (day + 1) % 7; if (!previous.days.includes(day)) previous.days.push(day) } }
+      else if (!previous.days.includes(marker.day)) previous.days.push(marker.day)
       previous.end = marker.end
     } else groups.push({ index: marker.index, end: marker.end, days: [marker.day] })
   }
@@ -273,6 +279,9 @@ export function analyzeSchedule(text) {
     if (seen.has(key)) continue
     seen.add(key); unique.push(event)
   }
-  for (const event of unique) event.title = displayTitle(event)
+  for (const event of unique) {
+    if (event.title === 'Занятие' && event.subject === 'lesson') { if (/работаю|работа|смена/iu.test(value)) { event.title = 'Работа'; event.subject = 'work' } else if (/учусь|уч[её]ба|школа|универ|институт/iu.test(value)) { event.title = 'Учёба'; event.subject = 'study' } }
+    event.title = displayTitle(event)
+  }
   return { events: unique.map(({ weekday, title, start, end, kind, source }) => ({ weekday, title, start, end, kind, source })), freeDays: [...new Set(freeDays)], unresolved: [...new Set(unresolved)] }
 }
