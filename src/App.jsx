@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { ArrowUp } from 'lucide-react'
+import { ArrowUp, Square } from 'lucide-react'
 import { LiquidGlass } from './glass/LiquidGlass.jsx'
 import { AgentIdentity, GLASS_STYLE } from './AgentIdentity.jsx'
 import { ALL_AGENTS, BILL, agentTeam, teamStatus } from './agents.js'
@@ -58,6 +58,10 @@ export default function App() {
   const onboardingMessageRef = useRef(null)
   const startedRef = useRef(false)
   const busyRef = useRef(false)
+  const busyTextRef = useRef('')
+  const busyMessageIdRef = useRef('')
+  const cancelledMessagesRef = useRef(new Set())
+  const controllerRef = useRef(null)
   const mentionRef = useRef(null)
   const viewportRef = useRef(null)
   const baseViewportRef = useRef(null)
@@ -494,10 +498,15 @@ export default function App() {
     setHasMessages(true); repaint()
   }
 
+  function clearPollers() {
+    for (const timer of pollersRef.current.values()) clearTimeout(timer)
+    pollersRef.current.clear()
+  }
+
   function scheduleJob(job, delay = 250) {
     if (!job?.id) return
-    if (job.status === 'done') { clearTimeout(pollersRef.current.get(job.id)); pollersRef.current.delete(job.id); if (jobRef.current === job.id) jobRef.current = null; return }
-    if (job.status === 'waiting') { clearTimeout(pollersRef.current.get(job.id)); pollersRef.current.delete(job.id); return }
+    if (job.status === 'done' || job.status === 'cancelled') { clearTimeout(pollersRef.current.get(job.id)); pollersRef.current.delete(job.id); if (jobRef.current === job.id) jobRef.current = null; busyRef.current = false; setBusy(false); busyTextRef.current = ''; busyMessageIdRef.current = ''; return }
+    if (job.status === 'waiting') { clearTimeout(pollersRef.current.get(job.id)); pollersRef.current.delete(job.id); busyRef.current = false; setBusy(false); busyTextRef.current = ''; busyMessageIdRef.current = ''; return }
     if (pollersRef.current.has(job.id)) clearTimeout(pollersRef.current.get(job.id))
     const timer = setTimeout(async () => {
       pollersRef.current.delete(job.id)
@@ -521,7 +530,10 @@ export default function App() {
       messagesRef.current = restoreMessages(result, message)
       setOnboarding(Boolean(result.onboarding))
       if (result.persistent === false) notify('Пока данные сохраняются только в этой сессии.')
-      if (result.job) { jobRef.current = result.job.id; applyJob(result.job, true); scheduleJob(result.job) }
+      if (result.job) {
+        jobRef.current = result.job.id; applyJob(result.job, true); scheduleJob(result.job)
+        if (result.job.status === 'running') { busyRef.current = true; setBusy(true); busyTextRef.current = result.job.text; busyMessageIdRef.current = `job:${result.job.id}` }
+      }
       else if (!result.history?.length) setResponse(message, result, startedAt, true)
       else { const last = result.history.findLast((entry) => entry.role === 'agent'); if (last?.agent) setActiveAgents(agentTeam([last.agent])); if (['review', 'proposal'].includes(result.form?.kind)) confirmation(true) }
       S.current.scrollToEnd = true
@@ -560,6 +572,28 @@ export default function App() {
     return [BILL]
   }
 
+  async function cancelResponse(text = busyTextRef.current) {
+    const previousJob = jobRef.current
+    const cancelled = cancelledMessagesRef.current.has(busyMessageIdRef.current)
+    controllerRef.current?.abort()
+    controllerRef.current = null
+    clearPollers()
+    if (previousJob) {
+      try {
+        const result = await officeRequest({ action: 'cancel', jobId: previousJob })
+        if (result?.job) applyJob(result.job, text)
+      } catch (error) { notify(error.message || 'Не удалось остановить ответ. Попробуй ещё раз.') }
+      if (jobRef.current === previousJob) jobRef.current = null
+    }
+    if (!cancelled) {
+      cancelledMessagesRef.current.add(busyMessageIdRef.current)
+      messagesRef.current = messagesRef.current.filter((entry) => entry.id !== busyMessageIdRef.current)
+      notify('Ответ остановлен.')
+    }
+    busyRef.current = false; setBusy(false); busyTextRef.current = ''; busyMessageIdRef.current = ''
+    repaint()
+  }
+
   async function send(value = input, suppliedImages = attachments, choice = null, decisionJob = null) {
     const text = typeof value === 'string' ? value.trim() : ''
     const images = suppliedImages || []
@@ -572,7 +606,10 @@ export default function App() {
     const update = (onboarding && previous && (Boolean(choice) || Boolean(text) || Boolean(images.length))) || Boolean(updateProposal)
     const message = update ? (updateProposal ? proposal : previous) : newAgent({ showActions: true })
     const preservedForm = update && choice && ['review', 'proposal'].includes(message?.form?.kind) ? message.form : null
-    if (decisionJob) { setBusy(true); busyRef.current = true; setToolsOpen(false); setMentionOpen(false); try { const response = await officeRequest({ action: 'decision', jobId: decisionJob, choice, text }); if (response.job) { jobRef.current = response.job.id; applyJob(response.job, true); scheduleJob(response.job, 150) } } catch (error) { notify(error.message) } finally { setBusy(false); busyRef.current = false; repaint() } return }
+    const controller = new AbortController(); controllerRef.current = controller
+    cancelledMessagesRef.current.delete(message.id)
+    busyMessageIdRef.current = message.id; busyTextRef.current = text
+    if (decisionJob) { setBusy(true); busyRef.current = true; setToolsOpen(false); setMentionOpen(false); try { const response = await officeRequest({ action: 'decision', jobId: decisionJob, choice, text }, { signal: controller.signal }); if (response.job) { jobRef.current = response.job.id; applyJob(response.job, true); scheduleJob(response.job, 150) } } catch (error) { if (controllerRef.current && !controllerRef.current.signal.aborted) notify(error.message) } finally { if (controllerRef.current === controller) controllerRef.current = null; setBusy(false); busyRef.current = false; busyTextRef.current = ''; busyMessageIdRef.current = ''; repaint() } return }
     if (!update) {
       if (text || images.length) messagesRef.current = [...messagesRef.current, { id: crypto.randomUUID(), role: 'user', text: text || 'Фото расписания' }]
       messagesRef.current = [...messagesRef.current, message]
@@ -581,10 +618,14 @@ export default function App() {
     message.activities = []
     S.current.scrollToEnd = true; setInput(''); setAttachments([]); setHasMessages(true); setBusy(true); busyRef.current = true; setToolsOpen(false); setMention(null); setMentionOpen(false); setStatusText(message.calling?.text || 'Подтверждение…'); setActiveAgents(selected); repaint()
     try {
-      const response = await officeRequest({ action: 'message', text, choice, workflow: true, search: searchEnabled, images: images.map(({ data, mimeType }) => ({ data, mimeType })) })
+      const response = await officeRequest({ action: 'message', text, choice, workflow: true, search: searchEnabled, images: images.map(({ data, mimeType }) => ({ data, mimeType })) }, { signal: controller.signal })
+      if (cancelledMessagesRef.current.has(message.id)) {
+        if (response.job) { try { await officeRequest({ action: 'cancel', jobId: response.job.id }) } catch { notify('Не удалось остановить ответ. Попробуй ещё раз.') } clearPollers(); jobRef.current = null }
+        return
+      }
       if (response.job) {
         if (!update) messagesRef.current = messagesRef.current.filter((item) => item.id !== message.id)
-        jobRef.current = response.job.id; setBusy(false); busyRef.current = false; applyJob(response.job, true); scheduleJob(response.job)
+        jobRef.current = response.job.id; applyJob(response.job, true); scheduleJob(response.job)
         return
       }
       if (response.update && !update && previous) {
@@ -596,8 +637,8 @@ export default function App() {
       if (response.onboarding === false) setOnboarding(false)
       S.current.scrollToEnd = true
     } catch (error) {
-      setResponse(message, { agent: 'bill', text: error.message, ...(preservedForm ? { form: preservedForm } : {}) }, startedAt, true)
-    } finally { repaint() }
+      if (!controller.signal.aborted) setResponse(message, { agent: 'bill', text: error.message, ...(preservedForm ? { form: preservedForm } : {}) }, startedAt, true)
+    } finally { if (controllerRef.current === controller) controllerRef.current = null; repaint() }
   }
 
   function submitForm(text, kind, choice = null, jobId = null) { send(text, [], choice, jobId) }
@@ -638,6 +679,10 @@ export default function App() {
   }
 
   function onKeyDown(e) {
+    if (busyRef.current) {
+      if (e.key === 'Escape') { e.preventDefault(); cancelResponse() }
+      return
+    }
     if (confirmationRef.current) return
     const options = mention ? filterMentionAgents(mention.query) : []
     if (mentionOpen && options.length) {
@@ -704,13 +749,13 @@ export default function App() {
           {attachments.length > 0 && <div className="attachmentPreview" aria-label="Прикреплённые фото">{attachments.map((image) => <div key={image.id}><img src={image.preview} alt={image.name} /><button type="button" aria-label={`Убрать ${image.name}`} onClick={() => setAttachments((items) => items.filter((item) => item.id !== image.id))}>×</button></div>)}</div>}
           <div className="bar" ref={barRef}>
           <LiquidGlass {...GLASS_STYLE} sceneCanvasRef={sceneRef} />
-          <ToolMenu open={toolsOpen} disabled={awaitingConfirmation} searchEnabled={searchEnabled} usageVisible={usageVisible} onToggle={toggleTools} onClose={() => setToolsOpen(false)} onMention={openMention} onSearch={toggleSearch} onUsage={toggleUsage} onPhoto={() => openPhoto(false)} onCalendar={openCalendar} onMemory={openMemory} />
+          <ToolMenu open={toolsOpen} disabled={busy || awaitingConfirmation} searchEnabled={searchEnabled} usageVisible={usageVisible} onToggle={toggleTools} onClose={() => setToolsOpen(false)} onMention={openMention} onSearch={toggleSearch} onUsage={toggleUsage} onPhoto={() => openPhoto(false)} onCalendar={openCalendar} onMemory={openMemory} />
           <input
             ref={inputRef}
             type="text"
             value={input}
-            placeholder={awaitingConfirmation ? 'Сначала подтверди действие выше…' : 'Спрашивай, предлагай...'}
-            disabled={awaitingConfirmation}
+            placeholder={awaitingConfirmation ? 'Сначала подтверди действие выше…' : busy ? 'Ответ в процессе…' : 'Спрашивай, предлагай...'}
+            disabled={busy || awaitingConfirmation}
             onChange={(e) => updateInput(e.target.value, e.target.selectionStart ?? e.target.value.length)}
             onKeyDown={onKeyDown}
             onFocus={(e) => {
@@ -754,6 +799,15 @@ export default function App() {
               <ArrowUp size={18} strokeWidth={2.6} />
             )}
           </button>
+          {busy && (
+            <button
+              className="stopBtn"
+              onClick={() => cancelResponse()}
+              aria-label="Остановить ответ"
+            >
+              <Square size={14} fill="currentColor" strokeWidth={0} />
+            </button>
+          )}
           </div>
         </div>
         <p className="composerCredit">made by @ibartyom</p>

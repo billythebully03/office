@@ -195,6 +195,33 @@ test('compound clock and search requests keep both specialist results', async ()
   assert.ok(job.events.some((entry) => entry.agent === 'ralph' && /не могу выйти в сеть/.test(entry.text)))
 })
 
+test('running workflow can be cancelled and stays cancelled', async () => {
+  const store = await office()
+  const started = (await send(store, 'какой сейчас час и @ralph найди выставку')).job
+  const job = await store.job(started.id)
+  assert.equal(job.status, 'running')
+  const cancelled = await handleOffice({ action: 'cancel', jobId: job.id }, {}, store, now)
+  assert.equal(cancelled.job.status, 'cancelled')
+  assert.ok(cancelled.job.events.at(-1).text.includes('остановлен'))
+  const afterCancel = await handleOffice({ action: 'advance', jobId: job.id }, {}, store, now)
+  assert.equal(afterCancel.job.status, 'cancelled')
+  assert.notEqual((await send(store, 'какой сейчас час и @ralph найди выставку')).job.id, job.id)
+})
+
+test('a stalled task is requeued and can finish instead of hanging forever', async () => {
+  const store = await office()
+  const started = (await send(store, 'какой сейчас час и @ralph найди выставку')).job
+  let job = await store.job(started.id)
+  const item = job.tasks.find((entry) => entry.agent === 'ralph')
+  item.status = 'running'
+  item.startedAt = Date.now() - 200_000
+  await store.saveJob(job)
+  job = await advance(store, job)
+  assert.equal(job.status, 'done')
+  assert.ok(job.events.some((entry) => entry.type === 'status' && entry.agent === 'ralph'))
+  assert.ok(job.events.some((entry) => entry.type === 'message' && entry.agent === 'ralph'))
+})
+
 test('workflow authors, conflict approval and timings are durable', async () => {
   const store = await office()
   await store.addEvents([{ title: 'Тренировка', date: '2026-12-28', start: '18:00', end: '19:00', kind: 'event', source: 'manual' }])

@@ -134,12 +134,15 @@ export class WorkflowRuntime {
     const history = context.history; delete context.history
     const state = { agent: item.agent, depth: item.depth, trail: item.trail, participants: [...job.participants], now: new Date(this.clock.now) }
     item.today = this.today
+    const cancelled = () => job.status === 'cancelled'
     if (item.stage === 'followup') {
       if (item.agent === 'bill' && clockIntent(item.prompt)) {
         const result = await this.executeTool(this.store, this.workspace, 'current_time', {}, this.env, state)
+        if (cancelled()) return
         if (result.text) { event(job, 'bill', 'message', result.text, { taskId: item.id, usage: item.usage }); item.result = result.text; item.status = 'done'; return }
       }
       const response = await this.generate({ agent: item.agent, prompt: taskPrompt(item, job), history, context, env: this.env })
+      if (cancelled()) return
       item.usage = sum([item.usage, response])
       const children = job.tasks.filter((entry) => entry.parent === item.id && entry.status === 'done')
       if (response.unavailable && item.agent === 'bill' && /добавь|запиши|поставь|назначь|создай/iu.test(item.prompt) && !children.some((entry) => entry.agent === 'todd')) {
@@ -164,6 +167,7 @@ export class WorkflowRuntime {
       catch { return { name: call.name, result: { error: 'Пока не получилось это сделать. Попробуй ещё раз чуть позже.' } } }
     }))
     item.outputs.push(...cleanOutputs(outputs)); item.usage = sum([item.usage, ...outputs.map((output) => output.result)])
+    if (cancelled()) return
     for (const call of delegated) {
       const child = task(job, call.args.agent, clean(call.args.task || item.prompt), { parent: item.id, depth: item.depth + 1, trail: item.trail, public: call.args.public === true || item.agent === 'bill' })
       if (!job.participants.includes(child.agent)) job.participants.push(child.agent)
@@ -192,16 +196,35 @@ export class WorkflowRuntime {
     item.result = text; item.status = 'done'
   }
 
+  async cancel(id) {
+    const job = await this.store.job(id)
+    if (!job) return null
+    if (job.status === 'done' || job.status === 'cancelled') return job
+    const agent = job.tasks.find((entry) => entry.status !== 'done')?.agent || job.participants[0] || 'bill'
+    job.status = 'cancelled'
+    job.pending = null
+    for (const item of job.tasks) if (item.status !== 'done') { item.status = 'cancelled'; item.result = item.result || '' }
+    event(job, agent, 'message', 'Ответ остановлен.', { durationMs: 0 })
+    job.updatedAt = Date.now(); job.leaseAt = null; job.leaseToken = null
+    await this.store.saveJob(job)
+    return job
+  }
+
   async advance(id) {
     const job = await this.store.job(id)
     if (!job) return null
-    if (job.status === 'done' || job.status === 'waiting') return job
+    if (job.status === 'done' || job.status === 'waiting' || job.status === 'cancelled') return job
     const token = globalThis.crypto?.randomUUID?.() || String(Date.now())
     const claimed = await this.store.claimJob(job.id, token, Date.now() + 65_000)
     if (!claimed) return job
     const current = await this.store.job(job.id)
     if (!current) return job
     try {
+      const now = Date.now()
+      for (const item of current.tasks.filter((entry) => entry.status === 'running')) {
+        const started = item.startedAt || item.createdAt || now
+        if (now - started > 120_000) { item.status = 'queued'; item.startedAt = now; if (item.public) event(current, item.agent, 'status', status(item.agent, item.prompt), { taskId: item.id }) }
+      }
       for (const item of current.tasks.filter((entry) => entry.status === 'waiting')) {
         if (current.pending?.taskId === item.id) continue
         const children = current.tasks.filter((entry) => entry.parent === item.id)
@@ -209,11 +232,11 @@ export class WorkflowRuntime {
       }
       const ready = current.tasks.filter((entry) => entry.status === 'queued').slice(0, 3)
       if (ready.length) {
-        for (const item of ready) item.status = 'running'
+        for (const item of ready) { item.status = 'running'; item.startedAt = Date.now() }
         await Promise.all(ready.map((item) => this.runTask(current, item).catch(() => { item.status = 'done'; item.result = ''; if (item.public) event(current, item.agent, 'message', 'Не получилось закончить эту часть. Попробуем ещё раз чуть позже.', { taskId: item.id }) })))
       }
       if (current.pending) current.status = 'waiting'
-      else if (current.tasks.every((entry) => entry.status === 'done')) current.status = 'done'
+      else if (current.status !== 'cancelled' && current.tasks.every((entry) => entry.status === 'done')) current.status = 'done'
       current.updatedAt = Date.now(); current.leaseAt = null; current.leaseToken = null
       await this.store.saveJob(current)
       return current
