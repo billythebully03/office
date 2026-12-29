@@ -2,7 +2,7 @@
 // Прокрутку делает приложение (scrollY), поэтому canvas и контент всегда синхронны.
 import { ProgressiveBlur } from './progressiveBlur.js'
 import { ALL_AGENTS, USER_BUBBLE_COLOR, activeActivity, activityOpacity, callingShimmer } from '../agents.js'
-import { findMentions } from '../mentions.js'
+import { findLinks, findMentions } from '../mentions.js'
 import { parseInline, parseMarkdown } from '../markdown.js'
 import { formatResponseTime } from '../responseTime.js'
 import { formatUsage } from '../usage.js'
@@ -87,7 +87,7 @@ function drawVectorIcon(ctx, name, cx, cy, color, filled) {
 const easeOut = (p) => 1 - Math.pow(1 - Math.min(Math.max(p, 0), 1), 3)
 
 function drawMentions(ctx, line, x, y, now, times = [], fade = false) {
-  for (const mention of findMentions(line.text)) {
+  for (const mention of [...findMentions(line.text), ...findLinks(line.text)]) {
     let offset = 0
     for (const part of line.parts || []) {
       const start = Math.max(mention.start, offset)
@@ -318,7 +318,7 @@ export class ChatScene {
   paint({ now, scrollTop, messages, width, height, dpr = 1, topBlurEdge = 0, bottomBlurStart, bottomBlurEnd, usageVisible = false, dim = false }) {
     this.resize(width, height, dpr)
     const { content, cctx, scene, sctx } = this
-    const signature = `${usageVisible ? 1 : 0}:${dim ? 1 : 0}:` + messages.map((m) => m.role === 'user' ? `${m.text}` : `${m.agent || ''}:${m.markdown || ''}:${m.words.length}:${m.liked ? 1 : 0}:${m.durationMs ?? ''}:${m.usage?.tokens ?? ''}:${m.usage?.requests ?? ''}:${m.calling?.text || ''}:${m.calling?.startedAt || ''}:${m.activities?.map((activity) => `${activity.kind}:${activity.text}:${activity.image}:${activity.startedAt}:${activity.duration}`).join(',') || ''}:${JSON.stringify(m.form || null)}`).join('|')
+    const signature = `${usageVisible ? 1 : 0}:${dim ? 1 : 0}:` + messages.map((m) => m.role === 'user' ? `${m.text}` : `${m.agent || ''}:${m.markdown || ''}:${m.words.length}:${m.liked ? 1 : 0}:${m.showActions === false ? 0 : 1}:${m.durationMs ?? ''}:${m.usage?.tokens ?? ''}:${m.usage?.requests ?? ''}:${m.calling?.text || ''}:${m.calling?.startedAt || ''}:${m.activities?.map((activity) => `${activity.kind}:${activity.text}:${activity.image}:${activity.startedAt}:${activity.duration}`).join(',') || ''}:${JSON.stringify(m.form || null)}`).join('|')
     const animating = messages.some((m) => {
       if (m.role === 'user') return false
       const last = m.words[m.words.length - 1]
@@ -415,11 +415,13 @@ export class ChatScene {
         }
         if (m.words.length && m.showActions !== false) {
           y += 8
-          ;['like', 'copy', 'share'].forEach((kind, idx) => {
-            const bx = x0 + idx * (ACTION + ACTION_GAP)
-            const liked = kind === 'like' && m.liked
-            this.hitboxes.push({ id: m.id, kind, x: bx, y, w: ACTION, h: ACTION })
-            this.drawIcon(cctx, kind, bx + ACTION / 2, y + ACTION / 2, liked ? '#ffffff' : '#8e8e93', liked)
+          const actions = ['like', 'copy', 'share'].map((kind, idx) => ({ kind, x: idx * (ACTION + ACTION_GAP), width: ACTION, height: ACTION }))
+          this.textEntries.push({ id: `${m.id}-actions`, messageId: m.id, role: 'actions', x: x0, y, width: actions.length * ACTION + (actions.length - 1) * ACTION_GAP, height: ACTION, actions, liked: Boolean(m.liked) })
+          actions.forEach((action) => {
+            const bx = x0 + action.x
+            const liked = action.kind === 'like' && m.liked
+            this.hitboxes.push({ id: m.id, kind: action.kind, x: bx, y, w: ACTION, h: ACTION })
+            this.drawIcon(cctx, action.kind, bx + ACTION / 2, y + ACTION / 2, liked ? '#ffffff' : '#8e8e93', liked)
           })
           if (m.durationMs !== undefined) {
             const text = formatResponseTime(m.durationMs)

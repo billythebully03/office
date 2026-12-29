@@ -4,7 +4,7 @@ const clean = (value) => String(value || '').replace(/\s+/gu, ' ').trim()
 const cap = (value) => value ? value.charAt(0).toUpperCase() + value.slice(1) : ''
 
 export function dayOverrideIntent(text = '') {
-  if (/нет исключ|без исключ|^(?:когда|во сколько|что|покажи)\b/iu.test(text)) return false
+  if (/нет исключ|без исключ|^(?:когда|во сколько|что|покажи)(?:\s|$|[?])/iu.test(text)) return false
   return /день[- ]исключ|исключени|не как обычно|вместо (?:обычн|урок|занят)|необычн|особый день|только на (?:сегодня|завтра|послезавтра)|(?:линейк|контрольн|классн\w*\s+час).*(?:потом|затем|после этого)/iu.test(text)
 }
 
@@ -52,8 +52,8 @@ function startIn(value) {
   return timeMinutes(start) === null ? null : { start, raw: match[0] }
 }
 
-export function parseDayOverride(text = '', today) {
-  const date = explicitDay(text, today)
+export function parseDayOverride(text = '', today, fallbackDate = null) {
+  const date = explicitDay(text, today) || fallbackDate
   if (!date) return null
   const source = String(text).replace(/^.*?(?:день[- ]исключени[ея]|не как обычно|вместо обычного|необычный день|особый день)\s*[,.:—-]*/iu, '').trim() || String(text)
   const parts = source.split(/\n|[;•]|,\s*(?=(?:потом|затем|после этого|далее|в\s*\d|с\s*\d|\d{1,2}:|линейк|контрольн|классн|урок|занят|собран|встреч))|\s+(?:и\s+)?(?:потом|затем|после этого|далее)\s*[, :—-]*|\s+и\s+(?=(?:в\s*\d|с\s*\d|\d{1,2}:|линейк|контрольн|классн|урок|занят|собран|встреч))/iu).map(clean).filter(Boolean)

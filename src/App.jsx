@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { ArrowUp } from 'lucide-react'
+import { ArrowUp, Square } from 'lucide-react'
 import { LiquidGlass } from './glass/LiquidGlass.jsx'
 import { AgentIdentity, GLASS_STYLE } from './AgentIdentity.jsx'
 import { ALL_AGENTS, BILL, agentTeam, teamStatus } from './agents.js'
@@ -11,6 +11,8 @@ import { officeRequest } from './officeApi.js'
 import { scheduleImage } from './scheduleImages.js'
 import { agentForMention, filterMentionAgents, getMentionAtCaret, insertMentionTrigger, insertMessageMention, replaceMention, resolveMentionAgents } from './mentions.js'
 import { markdownText, markdownWords, streamMarkdown } from './markdown.js'
+import { copyMessage, forwardMessage, readLike, saveLike } from './messageActions.js'
+import { inferredAgents } from '../server/intent.js'
 import { ChatScene } from './scene/chatScene.js'
 import { gestureAxis } from './scene/scrollGesture.js'
 import { BOTTOM_BLUR_GAP, GLASS_MARGIN } from './scene/progressiveBlur.js'
@@ -56,6 +58,10 @@ export default function App() {
   const onboardingMessageRef = useRef(null)
   const startedRef = useRef(false)
   const busyRef = useRef(false)
+  const busyTextRef = useRef('')
+  const busyMessageIdRef = useRef('')
+  const cancelledMessagesRef = useRef(new Set())
+  const controllerRef = useRef(null)
   const mentionRef = useRef(null)
   const viewportRef = useRef(null)
   const baseViewportRef = useRef(null)
@@ -392,7 +398,31 @@ export default function App() {
 
   function repaint() { sceneInst.current?.invalidate(); paintRef.current?.(performance.now()) }
 
-  function newAgent(message = {}) { return { id: crypto.randomUUID(), role: 'agent', agent: 'bill', markdown: '', words: [], liked: false, showActions: true, ...message } }
+  function newAgent(message = {}) { const id = message.id || crypto.randomUUID(); return { id, role: 'agent', agent: 'bill', markdown: '', words: [], liked: readLike(message.historyId || id), showActions: true, ...message } }
+
+  function restoreMessages(result, greeting) {
+    const history = Array.isArray(result.history) ? result.history : []
+    const messages = []
+    for (const entry of history.filter((entry) => entry?.text && ['user', 'agent'].includes(entry.role))) {
+      if (entry.role === 'user') { messages.push({ id: entry.id || crypto.randomUUID(), role: 'user', text: entry.text }); continue }
+      const event = result.job?.events?.find((item) => item.id === entry.id && ['message', 'decision', 'comment'].includes(item.type))
+      const id = event ? (event.taskId && event.type !== 'comment' ? `job:${result.job.id}:task:${event.taskId}` : `job:${result.job.id}:event:${event.id}`) : entry.id || crypto.randomUUID()
+      const duration = entry.durationMs ?? entry.duration_ms ?? event?.durationMs
+      const message = newAgent({ id, historyId: entry.id, agent: entry.agent || 'bill', markdown: entry.text, words: markdownWords(entry.text).map((word) => ({ w: word, t: performance.now() - 500 })), ...(Number.isFinite(duration) ? { durationMs: duration } : {}), ...(event ? { workflow: true, eventType: event.type, eventSeq: event.seq } : {}) })
+      const previous = event?.taskId && event.type !== 'comment' ? messages.findIndex((item) => item.id === id) : -1
+      if (previous >= 0) messages[previous] = message
+      else messages.push(message)
+    }
+    if (result.job) {
+      const remaining = messages.filter((entry) => entry.role === 'user')
+      const add = (text, id) => { const index = remaining.findIndex((entry) => entry.text === text); if (index >= 0) { remaining.splice(index, 1); return } if (text) messages.push({ id, role: 'user', text }) }
+      add(result.job.text, `job:${result.job.id}:user`)
+      for (const [index, text] of (result.job.followups || []).entries()) add(text, `job:${result.job.id}:followup:${index}`)
+    }
+    if (!messages.length && !result.job) messages.push(greeting)
+    if (result.form && messages.length) { const last = messages.at(-1); if (last.role === 'agent' && last.markdown === result.text) last.form = result.form }
+    return messages
+  }
 
   function reveal(agent, text, startedAt, immediate = false) {
     clearInterval(timersRef.current.get(agent.id)); timersRef.current.delete(agent.id)
@@ -401,7 +431,7 @@ export default function App() {
     if (immediate || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
       agent.markdown = text
       agent.words = markdownWords(text).map((word) => ({ w: word, t: now - 500 }))
-      agent.durationMs = Math.max(0, now - startedAt)
+      agent.durationMs = Number.isFinite(agent.serverDurationMs) ? agent.serverDurationMs : Math.max(0, now - startedAt)
       if (!agent.workflow) { setBusy(false); busyRef.current = false }
       repaint(); return
     }
@@ -413,7 +443,7 @@ export default function App() {
       const words = markdownWords(agent.markdown)
       for (let wordIndex = agent.words.length; wordIndex < words.length; wordIndex++) agent.words.push({ w: words[wordIndex], t: time })
       if (index >= chunks.length) {
-        agent.durationMs = Math.max(0, time - startedAt)
+        agent.durationMs = Number.isFinite(agent.serverDurationMs) ? agent.serverDurationMs : Math.max(0, time - startedAt)
         if (!agent.workflow) { setBusy(false); busyRef.current = false }
         clearInterval(timersRef.current.get(agent.id)); timersRef.current.delete(agent.id)
       }
@@ -426,7 +456,9 @@ export default function App() {
   function setResponse(message, response, startedAt, immediate = false) {
     const agent = ALL_AGENTS.find((entry) => entry.id === response.agent) || BILL
     setActiveAgents(agentTeam(response.agents?.length ? response.agents : [agent])); setStatusText(response.text?.length > 160 ? `${agent.name} ответил.` : markdownText(response.text || ''))
+    if (response.messageId && message.id !== response.messageId) { clearInterval(timersRef.current.get(message.id)); timersRef.current.delete(message.id); message.id = response.messageId; message.historyId = response.messageId; message.liked = readLike(response.messageId) }
     message.agent = agent.id; message.calling = null; message.activities = []; message.form = response.form || null
+    if (Number.isFinite(response.durationMs)) message.serverDurationMs = response.durationMs
     message.usage = response.usage || { tokens: 0, requests: 0 }
     confirmation(['review', 'proposal'].includes(response.form?.kind))
     if (typeof response.onboarding === 'boolean') setOnboarding(response.onboarding)
@@ -442,7 +474,7 @@ export default function App() {
       const agent = ALL_AGENTS.find((entry) => entry.id === event.agent) || BILL
       const messageId = event.taskId && event.type !== 'comment' ? `job:${job.id}:task:${event.taskId}` : `job:${job.id}:event:${event.id}`
       let message = messagesRef.current.find((entry) => entry.id === messageId)
-      if (!message) { message = newAgent({ id: messageId, agent: agent.id, workflow: true, showActions: event.type === 'message' }); messagesRef.current = [...messagesRef.current, message] }
+      if (!message) { message = newAgent({ id: messageId, agent: agent.id, workflow: true, showActions: ['message', 'decision', 'comment'].includes(event.type) }); messagesRef.current = [...messagesRef.current, message] }
       if (message.eventSeq && message.eventSeq > event.seq) continue
       message.eventSeq = event.seq; message.agent = agent.id; message.eventType = event.type
       if (event.type === 'status') {
@@ -451,9 +483,11 @@ export default function App() {
         message.activities = []; message.form = null
       } else {
         message.calling = null; message.activities = []; message.form = event.form ? { ...event.form, jobId: job.id } : null
-        message.showActions = event.type === 'message' && (event.text.length > 120 || event.text.includes('|') || event.agent === 'ralph'); message.usage = event.usage || { tokens: 0, requests: 0 }
+        if (['message', 'decision', 'comment'].includes(event.type) && message.historyId !== event.id) { message.historyId = event.id; message.liked = readLike(event.id) }
+        message.showActions = ['message', 'decision', 'comment'].includes(event.type); message.usage = event.usage || { tokens: 0, requests: 0 }
+        if (Number.isFinite(event.durationMs)) message.serverDurationMs = event.durationMs
+        else if (Number.isFinite(job.createdAt)) message.serverDurationMs = Math.max(0, Date.now() - job.createdAt)
         reveal(message, event.text || '', performance.now(), true)
-        if (Number.isFinite(event.durationMs)) message.durationMs = event.durationMs
       }
       setStatusText(event.type === 'status' ? event.text : event.text.length > 160 ? `${agent.name} ответил.` : event.text)
     }
@@ -464,10 +498,15 @@ export default function App() {
     setHasMessages(true); repaint()
   }
 
+  function clearPollers() {
+    for (const timer of pollersRef.current.values()) clearTimeout(timer)
+    pollersRef.current.clear()
+  }
+
   function scheduleJob(job, delay = 250) {
     if (!job?.id) return
-    if (job.status === 'done') { clearTimeout(pollersRef.current.get(job.id)); pollersRef.current.delete(job.id); if (jobRef.current === job.id) jobRef.current = null; return }
-    if (job.status === 'waiting') { clearTimeout(pollersRef.current.get(job.id)); pollersRef.current.delete(job.id); return }
+    if (job.status === 'done' || job.status === 'cancelled') { clearTimeout(pollersRef.current.get(job.id)); pollersRef.current.delete(job.id); if (jobRef.current === job.id) jobRef.current = null; busyRef.current = false; setBusy(false); busyTextRef.current = ''; busyMessageIdRef.current = ''; return }
+    if (job.status === 'waiting') { clearTimeout(pollersRef.current.get(job.id)); pollersRef.current.delete(job.id); busyRef.current = false; setBusy(false); busyTextRef.current = ''; busyMessageIdRef.current = ''; return }
     if (pollersRef.current.has(job.id)) clearTimeout(pollersRef.current.get(job.id))
     const timer = setTimeout(async () => {
       pollersRef.current.delete(job.id)
@@ -482,17 +521,21 @@ export default function App() {
 
   async function startOffice() {
     if (starting || busyRef.current) return
-    setStarting(true)
+    setStarting(true); const startedAt = performance.now()
     try {
       const result = await officeRequest({ action: 'start' })
       setStarted(true); startedRef.current = true; setHasMessages(true)
-      const message = newAgent({ showActions: false })
+      const message = newAgent()
       onboardingMessageRef.current = message
-      messagesRef.current = result.job ? [...(result.job.text ? [{ id: `job:${result.job.id}:user`, role: 'user', text: result.job.text }] : []), ...(result.job.followups || []).map((text, index) => ({ id: `job:${result.job.id}:followup:${index}`, role: 'user', text }))] : [message]
+      messagesRef.current = restoreMessages(result, message)
       setOnboarding(Boolean(result.onboarding))
       if (result.persistent === false) notify('Пока данные сохраняются только в этой сессии.')
-      if (result.job) { jobRef.current = result.job.id; applyJob(result.job, true); scheduleJob(result.job) }
-      else setResponse(message, result, performance.now(), true)
+      if (result.job) {
+        jobRef.current = result.job.id; applyJob(result.job, true); scheduleJob(result.job)
+        if (result.job.status === 'running') { busyRef.current = true; setBusy(true); busyTextRef.current = result.job.text; busyMessageIdRef.current = `job:${result.job.id}` }
+      }
+      else if (!result.history?.length) setResponse(message, result, startedAt, true)
+      else { const last = result.history.findLast((entry) => entry.role === 'agent'); if (last?.agent) setActiveAgents(agentTeam([last.agent])); if (['review', 'proposal'].includes(result.form?.kind)) confirmation(true) }
       S.current.scrollToEnd = true
       repaint()
     } catch (error) {
@@ -516,14 +559,39 @@ export default function App() {
   function expectedAgents(text, images = []) {
     const find = (id) => ALL_AGENTS.find((agent) => agent.id === id) || BILL
     const requested = resolveMentionAgents(text)
-    if (requested.length) return searchEnabled && !requested.some((agent) => agent.id === 'ralph') ? [...requested, find('ralph')] : requested
+    const inferred = inferredAgents(text)
+    const command = inferred.includes('todd') && /поставь|запиши|добавь|назначь|создай|напомни|забронируй|запланируй|перенеси/iu.test(text)
+    if (requested.length) {
+      if (inferred.length > 1) return agentTeam([...requested, ...inferred.map(find)])
+      return searchEnabled && !command && !inferred.includes('todd') && !requested.some((agent) => agent.id === 'ralph') ? [...requested, find('ralph')] : requested
+    }
     if (images.length || /\d{1,2}:\d{2}\s*[–—-]\s*\d{1,2}:\d{2}/u.test(text) && /понедельник|вторник|сред|четверг|пятниц|суббот|воскресен|расписан/iu.test(text) || onboarding && /расписани|пн|понедельник|вторник|среда|четверг|пятница|суббота|воскресенье/iu.test(text)) return [find('todd'), find('patrick')]
     if (/день[- ]исключ|не как обычно|вместо обычн/iu.test(text)) return [find('todd')]
-    const calendar = /расписани|календар|встреч|событи|занят|урок|отмен|поставь|покажи/iu.test(text)
-    const memory = /запомни|помни|вспомни/iu.test(text)
-    const search = searchEnabled || /поиск|найди|поищи|интернет/iu.test(text)
-    const team = [...(calendar ? [find('todd')] : []), ...(memory ? [find('josy')] : []), ...(search ? [find('ralph')] : [])]
-    return team.length ? agentTeam(team) : [BILL]
+    if (inferred.length) return agentTeam(inferred.map(find))
+    if (searchEnabled) return [find('ralph')]
+    return [BILL]
+  }
+
+  async function cancelResponse(text = busyTextRef.current) {
+    const previousJob = jobRef.current
+    const cancelled = cancelledMessagesRef.current.has(busyMessageIdRef.current)
+    controllerRef.current?.abort()
+    controllerRef.current = null
+    clearPollers()
+    if (previousJob) {
+      try {
+        const result = await officeRequest({ action: 'cancel', jobId: previousJob })
+        if (result?.job) applyJob(result.job, text)
+      } catch (error) { notify(error.message || 'Не удалось остановить ответ. Попробуй ещё раз.') }
+      if (jobRef.current === previousJob) jobRef.current = null
+    }
+    if (!cancelled) {
+      cancelledMessagesRef.current.add(busyMessageIdRef.current)
+      messagesRef.current = messagesRef.current.filter((entry) => entry.id !== busyMessageIdRef.current)
+      notify('Ответ остановлен.')
+    }
+    busyRef.current = false; setBusy(false); busyTextRef.current = ''; busyMessageIdRef.current = ''
+    repaint()
   }
 
   async function send(value = input, suppliedImages = attachments, choice = null, decisionJob = null) {
@@ -538,7 +606,10 @@ export default function App() {
     const update = (onboarding && previous && (Boolean(choice) || Boolean(text) || Boolean(images.length))) || Boolean(updateProposal)
     const message = update ? (updateProposal ? proposal : previous) : newAgent({ showActions: true })
     const preservedForm = update && choice && ['review', 'proposal'].includes(message?.form?.kind) ? message.form : null
-    if (decisionJob) { setBusy(true); busyRef.current = true; setToolsOpen(false); setMentionOpen(false); try { const response = await officeRequest({ action: 'decision', jobId: decisionJob, choice, text }); if (response.job) { jobRef.current = response.job.id; applyJob(response.job, true); scheduleJob(response.job, 150) } } catch (error) { notify(error.message) } finally { setBusy(false); busyRef.current = false; repaint() } return }
+    const controller = new AbortController(); controllerRef.current = controller
+    cancelledMessagesRef.current.delete(message.id)
+    busyMessageIdRef.current = message.id; busyTextRef.current = text
+    if (decisionJob) { setBusy(true); busyRef.current = true; setToolsOpen(false); setMentionOpen(false); try { const response = await officeRequest({ action: 'decision', jobId: decisionJob, choice, text }, { signal: controller.signal }); if (response.job) { jobRef.current = response.job.id; applyJob(response.job, true); scheduleJob(response.job, 150) } } catch (error) { if (controllerRef.current && !controllerRef.current.signal.aborted) notify(error.message) } finally { if (controllerRef.current === controller) controllerRef.current = null; setBusy(false); busyRef.current = false; busyTextRef.current = ''; busyMessageIdRef.current = ''; repaint() } return }
     if (!update) {
       if (text || images.length) messagesRef.current = [...messagesRef.current, { id: crypto.randomUUID(), role: 'user', text: text || 'Фото расписания' }]
       messagesRef.current = [...messagesRef.current, message]
@@ -547,11 +618,14 @@ export default function App() {
     message.activities = []
     S.current.scrollToEnd = true; setInput(''); setAttachments([]); setHasMessages(true); setBusy(true); busyRef.current = true; setToolsOpen(false); setMention(null); setMentionOpen(false); setStatusText(message.calling?.text || 'Подтверждение…'); setActiveAgents(selected); repaint()
     try {
-      const requestText = searchEnabled && text ? `${/найди|поищи|поиск|интернет/iu.test(text) ? '' : 'Найди в интернете: '}${text}${resolveMentionAgents(text).some((agent) => agent.id === 'ralph') ? '' : ' @ralph'}` : text
-      const response = await officeRequest({ action: 'message', text: requestText, choice, workflow: true, images: images.map(({ data, mimeType }) => ({ data, mimeType })) })
+      const response = await officeRequest({ action: 'message', text, choice, workflow: true, search: searchEnabled, images: images.map(({ data, mimeType }) => ({ data, mimeType })) }, { signal: controller.signal })
+      if (cancelledMessagesRef.current.has(message.id)) {
+        if (response.job) { try { await officeRequest({ action: 'cancel', jobId: response.job.id }) } catch { notify('Не удалось остановить ответ. Попробуй ещё раз.') } clearPollers(); jobRef.current = null }
+        return
+      }
       if (response.job) {
         if (!update) messagesRef.current = messagesRef.current.filter((item) => item.id !== message.id)
-        jobRef.current = response.job.id; setBusy(false); busyRef.current = false; applyJob(response.job, true); scheduleJob(response.job)
+        jobRef.current = response.job.id; applyJob(response.job, true); scheduleJob(response.job)
         return
       }
       if (response.update && !update && previous) {
@@ -563,8 +637,8 @@ export default function App() {
       if (response.onboarding === false) setOnboarding(false)
       S.current.scrollToEnd = true
     } catch (error) {
-      setResponse(message, { agent: 'bill', text: error.message, ...(preservedForm ? { form: preservedForm } : {}) }, startedAt, true)
-    } finally { repaint() }
+      if (!controller.signal.aborted) setResponse(message, { agent: 'bill', text: error.message, ...(preservedForm ? { form: preservedForm } : {}) }, startedAt, true)
+    } finally { if (controllerRef.current === controller) controllerRef.current = null; repaint() }
   }
 
   function submitForm(text, kind, choice = null, jobId = null) { send(text, [], choice, jobId) }
@@ -582,28 +656,33 @@ export default function App() {
   }, [mentionOpen])
 
   // Клик по иконке: если палец сдвинулся заметно, это прокрутка, а не клик
+  async function messageAction(id, kind) {
+    const msg = messagesRef.current.find((item) => item.id === id)
+    if (!msg) return
+    if (kind === 'like') { msg.liked = !msg.liked; saveLike(msg.historyId || msg.id, msg.liked); repaint(); return }
+    const text = msg.markdown ? markdownText(msg.markdown) : (msg.text || msg.words.map((word) => word.w).join(' '))
+    if (!text) return
+    if (kind === 'copy') { const copied = await copyMessage(text); notify(copied ? 'Скопировано.' : 'Не удалось скопировать. Выдели текст вручную.'); return }
+    if (kind === 'share') { const result = await forwardMessage(text); if (result === 'copied') notify('Скопировано для пересылки.'); else if (result === 'failed') notify('Не удалось переслать. Выдели текст вручную.'); }
+  }
+
   function onLayerClick(e) {
+    const button = e.target.closest?.('.messageAction')
+    if (button) { e.preventDefault(); e.stopPropagation(); messageAction(button.dataset.messageId, button.dataset.action); return }
     const scene = sceneInst.current
     if (!scene || S.current.moved > 8) return
     const rect = sceneRef.current.getBoundingClientRect()
     const x = e.clientX - rect.left
     const y = e.clientY - rect.top + S.current.y
-    const hit = scene.hitboxes.find(
-      (h) => x >= h.x && x <= h.x + h.w && y >= h.y && y <= h.y + h.h,
-    )
-    if (!hit) return
-    const msg = messagesRef.current.find((m) => m.id === hit.id)
-    if (!msg) return
-    const text = msg.markdown ? markdownText(msg.markdown) : msg.words.map((w) => w.w).join(' ')
-    if (hit.kind === 'like') msg.liked = !msg.liked
-    if (hit.kind === 'copy') navigator.clipboard?.writeText(text)
-    if (hit.kind === 'share') {
-      if (navigator.share) navigator.share({ text }).catch(() => {})
-      else navigator.clipboard?.writeText(text)
-    }
+    const hit = scene.hitboxes.find((item) => x >= item.x && x <= item.x + item.w && y >= item.y && y <= item.y + item.h)
+    if (hit) messageAction(hit.id, hit.kind)
   }
 
   function onKeyDown(e) {
+    if (busyRef.current) {
+      if (e.key === 'Escape') { e.preventDefault(); cancelResponse() }
+      return
+    }
     if (confirmationRef.current) return
     const options = mention ? filterMentionAgents(mention.query) : []
     if (mentionOpen && options.length) {
@@ -670,13 +749,13 @@ export default function App() {
           {attachments.length > 0 && <div className="attachmentPreview" aria-label="Прикреплённые фото">{attachments.map((image) => <div key={image.id}><img src={image.preview} alt={image.name} /><button type="button" aria-label={`Убрать ${image.name}`} onClick={() => setAttachments((items) => items.filter((item) => item.id !== image.id))}>×</button></div>)}</div>}
           <div className="bar" ref={barRef}>
           <LiquidGlass {...GLASS_STYLE} sceneCanvasRef={sceneRef} />
-          <ToolMenu open={toolsOpen} disabled={awaitingConfirmation} searchEnabled={searchEnabled} usageVisible={usageVisible} onToggle={toggleTools} onClose={() => setToolsOpen(false)} onMention={openMention} onSearch={toggleSearch} onUsage={toggleUsage} onPhoto={() => openPhoto(false)} onCalendar={openCalendar} onMemory={openMemory} />
+          <ToolMenu open={toolsOpen} disabled={busy || awaitingConfirmation} searchEnabled={searchEnabled} usageVisible={usageVisible} onToggle={toggleTools} onClose={() => setToolsOpen(false)} onMention={openMention} onSearch={toggleSearch} onUsage={toggleUsage} onPhoto={() => openPhoto(false)} onCalendar={openCalendar} onMemory={openMemory} />
           <input
             ref={inputRef}
             type="text"
             value={input}
-            placeholder={awaitingConfirmation ? 'Сначала подтверди действие выше…' : 'Спрашивай, предлагай...'}
-            disabled={awaitingConfirmation}
+            placeholder={awaitingConfirmation ? 'Сначала подтверди действие выше…' : busy ? 'Ответ в процессе…' : 'Спрашивай, предлагай...'}
+            disabled={busy || awaitingConfirmation}
             onChange={(e) => updateInput(e.target.value, e.target.selectionStart ?? e.target.value.length)}
             onKeyDown={onKeyDown}
             onFocus={(e) => {
@@ -720,6 +799,15 @@ export default function App() {
               <ArrowUp size={18} strokeWidth={2.6} />
             )}
           </button>
+          {busy && (
+            <button
+              className="stopBtn"
+              onClick={() => cancelResponse()}
+              aria-label="Остановить ответ"
+            >
+              <Square size={14} fill="currentColor" strokeWidth={0} />
+            </button>
+          )}
           </div>
         </div>
         <p className="composerCredit">made by @ibartyom</p>

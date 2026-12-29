@@ -2,23 +2,23 @@ export const DEFAULT_TIMEZONE = 'Europe/Moscow'
 
 export const MODEL_DEFAULTS = {
   manager: 'gemini-3.5-flash-lite',
-  worker: 'gemini-3.1-flash-lite',
+  worker: 'gemini-3.5-flash-lite',
   vision: 'gemini-3.5-flash-lite',
-  fallback: null,
+  fallback: 'gemini-3.1-flash-lite',
   groq: 'openai/gpt-oss-120b',
   bill: 'gemini-3.5-flash-lite',
-  todd: 'gemini-3.1-flash-lite',
+  todd: 'gemini-3.5-flash-lite',
   patrick: 'gemini-3.5-flash-lite',
   josy: 'gemini-3.5-flash-lite',
-  ralph: 'gemini-3.1-flash-lite',
+  ralph: 'gemini-3.5-flash-lite',
 }
 
 export const AGENT_TOOLS = {
-  bill: ['call_agent', 'render_table'],
-  todd: ['calendar_check', 'calendar_create', 'calendar_cancel', 'render_table', 'call_agent'],
-  patrick: ['read_schedule', 'render_table', 'call_agent'],
-  josy: ['memory_recall', 'memory_save', 'calendar_check', 'render_table', 'call_agent'],
-  ralph: ['web_search', 'render_table', 'call_agent'],
+  bill: ['call_agent', 'render_table', 'current_time'],
+  todd: ['calendar_check', 'calendar_create', 'calendar_cancel', 'render_table', 'call_agent', 'current_time'],
+  patrick: ['read_schedule', 'render_table', 'call_agent', 'current_time'],
+  josy: ['memory_recall', 'memory_save', 'calendar_check', 'render_table', 'call_agent', 'current_time'],
+  ralph: ['web_search', 'render_table', 'call_agent', 'current_time'],
 }
 
 export const AGENT_MODEL_SETTINGS = {
