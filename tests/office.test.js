@@ -4,6 +4,7 @@ import { ambiguousTime, analyzeScheduleText, durationMinutes, expandedEvents, hu
 import { clockContext, clockIntent, clockText } from '../server/clock.js'
 import { agentClauses, calendarFollowup, calendarIntent, cleanSearchQuery, eventCommand, inferredAgents, searchIntent } from '../server/intent.js'
 import { handleOffice } from '../server/office.js'
+import { duplicateOf, similarText, WorkflowRuntime } from '../server/workflow.js'
 import { searchSummary, searchWeb } from '../server/search.js'
 import { MemoryStore, SupabaseStore } from '../server/store.js'
 import { resolveMentionAgents } from '../src/mentions.js'
@@ -220,6 +221,28 @@ test('a stalled task is requeued and can finish instead of hanging forever', asy
   assert.equal(job.status, 'done')
   assert.ok(job.events.some((entry) => entry.type === 'status' && entry.agent === 'ralph'))
   assert.ok(job.events.some((entry) => entry.type === 'message' && entry.agent === 'ralph'))
+})
+
+test('similar answers from different agents are detected and suppressed', () => {
+  assert.equal(similarText('Я проверил календарь, конфликтов нет.', 'Я проверила календарь, конфликтов нет.'), true)
+  assert.equal(similarText('Встреча записана на 28 декабря.', 'Встреча добавлена на 28 декабря.'), true)
+  assert.equal(similarText('Найдена выставка в музее.', 'Пока поиск недоступен.'), false)
+  const job = { events: [{ id: 'e1', agent: 'bill', type: 'message', text: 'Я проверил календарь, конфликтов нет.' }] }
+  assert.equal(duplicateOf('Я проверила календарь, конфликтов нет.', job, 'josy', null), true)
+  assert.equal(duplicateOf('Согласен, всё верно.', job, 'josy', null), false)
+})
+
+test('workflow events carry order so answers keep their start order', async () => {
+  const store = await office()
+  const started = (await send(store, '@bill собери команду; @todd добавь встречу завтра в 18:00')).job
+  const job = await store.job(started.id)
+  const statuses = job.events.filter((entry) => entry.type === 'status').map((entry) => entry.agent)
+  assert.ok(statuses.includes('bill'))
+  assert.ok(statuses.includes('todd'))
+  const billStatus = job.events.find((entry) => entry.type === 'status' && entry.agent === 'bill')
+  const toddStatus = job.events.find((entry) => entry.type === 'status' && entry.agent === 'todd')
+  assert.ok(Number.isFinite(billStatus?.order) && Number.isFinite(toddStatus?.order))
+  assert.ok(billStatus.order <= toddStatus.order)
 })
 
 test('workflow authors, conflict approval and timings are durable', async () => {

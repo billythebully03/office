@@ -11,6 +11,38 @@ const normalize = (value) => String(value || '').toLowerCase().replace(/ё/gu, '
 const sum = (items = []) => items.reduce((total, item) => ({ tokens: total.tokens + Number(item?.usage?.tokens ?? item?.tokens ?? 0), requests: total.requests + Number(item?.usage?.requests ?? item?.requests ?? 0) }), { tokens: 0, requests: 0 })
 const publicResult = (value) => String(value || '').split('\n').filter((line) => !/functionCall|tool_calls|"(?:name|args|function)"\s*:/iu.test(line)).join('\n').replace(/\b(?:call_agent|calendar_check|calendar_create|calendar_cancel|memory_recall|memory_save|web_search|current_time|read_schedule|render_table)\b/gu, '').trim()
 
+const normalizeText = (value) => String(value || '').toLowerCase().replace(/ё/gu, 'е').replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/gu, ' ').trim()
+
+export function similarText(a, b) {
+  const left = normalizeText(a); const right = normalizeText(b)
+  if (!left || !right) return false
+  if (left.length <= 24 || right.length <= 24) return left === right
+  if (left.includes(right) || right.includes(left)) return true
+  const leftWords = new Set(left.split(' ')); const rightWords = new Set(right.split(' '))
+  if (!leftWords.size || !rightWords.size) return left === right
+  let overlap = 0
+  for (const word of leftWords) if (rightWords.has(word)) overlap++
+  const union = leftWords.size + rightWords.size - overlap
+  return overlap / union >= 0.66
+}
+
+export function duplicateOf(text, job, agent, item) {
+  const value = normalizeText(text)
+  if (!value) return false
+  return job.events.some((event) => {
+    if (event.agent === agent || event.type === 'status') return false
+    if (!['message', 'comment', 'decision'].includes(event.type)) return false
+    if (item && event.taskId === item.id) return false
+    return similarText(value, event.text)
+  })
+}
+
+function emitAnswer(job, item, agent, type, text, extra = {}) {
+  const value = clean(text)
+  if (!value || duplicateOf(value, job, agent, item)) return null
+  return event(job, agent, type, value, { taskId: item?.id, ...extra })
+}
+
 function status(agent, task = '') {
   const text = normalize(String(task).split('\nОбщий контекст:')[0])
   if (agent === 'todd') return /провер|конфликт|свободн/u.test(text) ? 'Тод проверяет календарь и свободное время…' : /добав|постав|запиш|событи|встреч/u.test(text) ? 'Тод готовит запись в календаре…' : 'Тод смотрит календарь…'
@@ -23,15 +55,15 @@ function status(agent, task = '') {
 function event(job, agent, type, text, extra = {}) {
   const item = extra.taskId && job.tasks.find((entry) => entry.id === extra.taskId)
   const duration = ['message', 'decision', 'comment'].includes(type) ? { durationMs: Math.max(0, Date.now() - (item?.startedAt || job.createdAt)) } : {}
-  const value = { id: id(), seq: job.events.length + 1, agent, type, text: clean(text, 12000), ...duration, ...extra }
+  const value = { id: id(), seq: job.events.length + 1, agent, type, text: clean(text, 12000), ...(item ? { startedAt: item.startedAt, order: item.order } : { startedAt: Date.now() }), ...duration, ...extra }
   job.events.push(value)
   return value
 }
 
 function task(job, agent, prompt, { parent = null, depth = 0, trail = [], public: visible = true } = {}) {
-  const value = { id: id(), agent, prompt: clean(prompt), parent, depth, trail: [...trail, agent], public: visible, status: 'queued', stage: 'model', startedAt: Date.now(), outputs: [], usage: { tokens: 0, requests: 0 } }
+  const value = { id: id(), agent, prompt: clean(prompt), parent, depth, trail: [...trail, agent], public: visible, status: 'queued', stage: 'model', createdAt: Date.now(), startedAt: Date.now(), order: job.events.length + 1, outputs: [], usage: { tokens: 0, requests: 0 } }
   job.tasks.push(value)
-  if (visible) event(job, agent, 'status', status(agent, prompt), { taskId: value.id })
+  if (visible) event(job, agent, 'status', status(agent, prompt), { taskId: value.id, order: value.order })
   return value
 }
 
@@ -139,7 +171,7 @@ export class WorkflowRuntime {
       if (item.agent === 'bill' && clockIntent(item.prompt)) {
         const result = await this.executeTool(this.store, this.workspace, 'current_time', {}, this.env, state)
         if (cancelled()) return
-        if (result.text) { event(job, 'bill', 'message', result.text, { taskId: item.id, usage: item.usage }); item.result = result.text; item.status = 'done'; return }
+        if (result.text) { emitAnswer(job, item, 'bill', 'message', result.text, { usage: item.usage }); item.result = result.text; item.status = 'done'; return }
       }
       const response = await this.generate({ agent: item.agent, prompt: taskPrompt(item, job), history, context, env: this.env })
       if (cancelled()) return
@@ -150,7 +182,7 @@ export class WorkflowRuntime {
       }
       const fallback = children.length && item.agent === 'bill' ? (children.some((entry) => entry.result) && children.every((entry) => !entry.public) ? 'Готово — команда закончила. Если надо, продолжим.' : '') : fallbackText(item, item.outputs, this.toolFallback)
       const text = publicResult(evidence(appendToolTables(response.text || fallback, visibleOutputs(item, item.outputs)), item.outputs))
-      if (text && item.public && (item.agent !== 'bill' || !item.outputs.some((output) => output.name === 'call_agent') || !/^(?:готово|всё готово|все готово|сделано)[.! ]*$/iu.test(text))) event(job, item.agent, 'message', text, { taskId: item.id, usage: item.usage, durationMs: Date.now() - (item.startedAt || job.createdAt) })
+      if (text && item.public && (item.agent !== 'bill' || !item.outputs.some((output) => output.name === 'call_agent') || !/^(?:готово|всё готово|все готово|сделано)[.! ]*$/iu.test(text))) emitAnswer(job, item, item.agent, 'message', text, { usage: item.usage, durationMs: Date.now() - (item.startedAt || job.createdAt) })
       item.result = text; item.status = 'done'; return
     }
     const response = await this.generate({ agent: item.agent, prompt: taskPrompt(item, job), history, tools: true, context, env: this.env })
@@ -172,10 +204,10 @@ export class WorkflowRuntime {
       const child = task(job, call.args.agent, clean(call.args.task || item.prompt), { parent: item.id, depth: item.depth + 1, trail: item.trail, public: call.args.public === true || item.agent === 'bill' })
       if (!job.participants.includes(child.agent)) job.participants.push(child.agent)
     }
-    if (delegated.length && item.public && item.agent !== 'bill' && response.text && response.text.length < 160 && /Билл|Тод|Патрик|Джози|Ральф/iu.test(response.text)) event(job, item.agent, 'comment', response.text)
+    if (delegated.length && item.public && item.agent !== 'bill' && response.text && response.text.length < 160 && /Билл|Тод|Патрик|Джози|Ральф/iu.test(response.text)) emitAnswer(job, item, item.agent, 'comment', response.text)
     for (const output of outputs) if (output.result?.conflict && output.result.pending) {
       const pending = output.result.pending
-      if (!pending.alternative) { if (item.public) event(job, item.agent, 'message', output.result.text, { taskId: item.id }); item.result = output.result.text; item.status = 'done'; continue }
+      if (!pending.alternative) { if (item.public) emitAnswer(job, item, item.agent, 'message', output.result.text); item.result = output.result.text; item.status = 'done'; continue }
       if (!job.pending) {
         job.pending = { id: id(), taskId: item.id, agent: item.agent, type: 'event', ...pending }
         event(job, item.agent, 'decision', output.result.text, { taskId: item.id, form: { kind: 'proposal', button: `Да, в ${pending.alternative}`, edit: 'Другое время' } })
@@ -187,12 +219,12 @@ export class WorkflowRuntime {
     if (response.unavailable) {
       const josy = josyCalendar(item, outputs, this.today)
       const text = publicResult(evidence(appendToolTables(josy || fallbackText(item, outputs, this.toolFallback) || response.text || (item.agent === 'ralph' && /поиск|найди|поищи|интернет/iu.test(item.prompt) ? 'Пока поиск недоступен. Попробуй чуть позже — не буду выдавать догадки за факты.' : /привет|здравств/iu.test(item.prompt) ? 'Привет! Я рядом, если нужна помощь.' : ''), visibleOutputs(item, outputs)), outputs))
-      if (text && item.public) event(job, item.agent, 'message', text, { taskId: item.id, usage: item.usage, durationMs: Date.now() - (item.startedAt || job.createdAt) })
+      if (text && item.public) emitAnswer(job, item, item.agent, 'message', text, { usage: item.usage, durationMs: Date.now() - (item.startedAt || job.createdAt) })
       item.result = text; item.status = 'done'; return
     }
     if (outputs.length) { item.stage = 'followup'; item.status = 'queued'; return }
     const text = publicResult(response.text)
-    if (text && item.public) event(job, item.agent, 'message', text, { taskId: item.id, usage: item.usage, durationMs: Date.now() - (item.startedAt || job.createdAt) })
+    if (text && item.public) emitAnswer(job, item, item.agent, 'message', text, { usage: item.usage, durationMs: Date.now() - (item.startedAt || job.createdAt) })
     item.result = text; item.status = 'done'
   }
 

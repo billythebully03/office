@@ -21,7 +21,7 @@ import { Snowfall } from './seasonal/Snowfall.jsx'
 import { resolveSnowMode } from './seasonal/snow.js'
 
 const TICK_MS = 35 // плавное появление текста после ответа модели
-const WORDS_PER_TICK = 2
+const WORDS_PER_TICK = 4
 const FRICTION = 0.94 // затухание инерции за кадр после свайпа
 const EASE = 0.2 // насколько за кадр лента догоняет цель (колесо даёт шаги по 100 px, это сглаживает их)
 
@@ -403,9 +403,10 @@ export default function App() {
   function restoreMessages(result, greeting) {
     const history = Array.isArray(result.history) ? result.history : []
     const messages = []
+    const jobEvents = result.job?.events ? result.job.events.slice().sort((a, b) => (a.order || a.seq || 0) - (b.order || b.seq || 0)) : []
     for (const entry of history.filter((entry) => entry?.text && ['user', 'agent'].includes(entry.role))) {
       if (entry.role === 'user') { messages.push({ id: entry.id || crypto.randomUUID(), role: 'user', text: entry.text }); continue }
-      const event = result.job?.events?.find((item) => item.id === entry.id && ['message', 'decision', 'comment'].includes(item.type))
+      const event = jobEvents.find((item) => item.id === entry.id && ['message', 'decision', 'comment'].includes(item.type))
       const id = event ? (event.taskId && event.type !== 'comment' ? `job:${result.job.id}:task:${event.taskId}` : `job:${result.job.id}:event:${event.id}`) : entry.id || crypto.randomUUID()
       const duration = entry.durationMs ?? entry.duration_ms ?? event?.durationMs
       const message = newAgent({ id, historyId: entry.id, agent: entry.agent || 'bill', markdown: entry.text, words: markdownWords(entry.text).map((word) => ({ w: word, t: performance.now() - 500 })), ...(Number.isFinite(duration) ? { durationMs: duration } : {}), ...(event ? { workflow: true, eventType: event.type, eventSeq: event.seq } : {}) })
@@ -421,7 +422,12 @@ export default function App() {
     }
     if (!messages.length && !result.job) messages.push(greeting)
     if (result.form && messages.length) { const last = messages.at(-1); if (last.role === 'agent' && last.markdown === result.text) last.form = result.form }
-    return messages
+    if (!result.job) return messages
+    const orderById = new Map()
+    for (const item of jobEvents) if (item.order) orderById.set(item.id, item.order)
+    const agents = messages.filter((entry) => entry.role === 'agent' && orderById.has(entry.historyId)).slice().sort((a, b) => (orderById.get(a.historyId) || 0) - (orderById.get(b.historyId) || 0))
+    let agentIndex = 0
+    return messages.map((entry) => entry.role === 'agent' && orderById.has(entry.historyId) ? agents[agentIndex++] : entry)
   }
 
   function reveal(agent, text, startedAt, immediate = false) {
@@ -468,7 +474,8 @@ export default function App() {
   function applyJob(job, scroll = false) {
     if (!job) return
     const nearBottom = S.current.max - S.current.y < 140
-    for (const event of job.events || []) {
+    const events = (job.events || []).slice().sort((a, b) => (a.order || a.seq || 0) - (b.order || b.seq || 0))
+    for (const event of events) {
       if (seenEventsRef.current.has(event.id)) continue
       seenEventsRef.current.add(event.id)
       const agent = ALL_AGENTS.find((entry) => entry.id === event.agent) || BILL
@@ -487,7 +494,7 @@ export default function App() {
         message.showActions = ['message', 'decision', 'comment'].includes(event.type); message.usage = event.usage || { tokens: 0, requests: 0 }
         if (Number.isFinite(event.durationMs)) message.serverDurationMs = event.durationMs
         else if (Number.isFinite(job.createdAt)) message.serverDurationMs = Math.max(0, Date.now() - job.createdAt)
-        reveal(message, event.text || '', performance.now(), true)
+        if (message.markdown !== event.text) reveal(message, event.text || '', performance.now(), false)
       }
       setStatusText(event.type === 'status' ? event.text : event.text.length > 160 ? `${agent.name} ответил.` : event.text)
     }
